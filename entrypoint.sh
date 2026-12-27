@@ -7,7 +7,7 @@ echo "🚀 Starting BioMed Scholar API..."
 echo "💠 FastAPI server running on port 7860"
 
 # Start Maverick Telegram Bot in background with auto-restart supervisor
-if [ "$RUN_BOT" != "false" ]; then
+if [ "$RUN_BOT" = "true" ]; then
     echo "🤖 Starting Maverick Telegram Bot with auto-restart supervisor..."
     (
         while true; do
