@@ -92,7 +92,7 @@ OPENROUTER_API_BASE = (
     or "https://openrouter.ai/api/v1"
 )
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-RUN_BOT = os.getenv("RUN_BOT", "true")
+RUN_BOT = os.getenv("RUN_BOT_THREAD", "false")
 
 # --- ES CONNECTION HELPER ---
 def get_es_client():
