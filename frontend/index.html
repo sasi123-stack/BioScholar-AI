@@ -34,6 +34,21 @@
             });
         }
     </script>
+
+    <style>
+        /* Viva fixes: Maverick chat input must stay visible on mobile.
+           The icon row (web/upload/plugins/voice/send) squeezed the
+           textarea to invisibility at narrow widths. */
+        .chat-input-wrapper { display: flex; align-items: flex-end; gap: 6px; max-width: 100%; box-sizing: border-box; }
+        .chat-input-wrapper > button, .chat-input-wrapper .chat-tool-menu { flex: 0 0 auto; }
+        #chat-input { flex: 1 1 auto; min-width: 120px; width: auto; box-sizing: border-box; }
+        @media (max-width: 640px) {
+            #chat-input { min-width: 0; font-size: 16px; }
+            .chat-input-wrapper > button { width: 38px; height: 38px; padding: 6px; }
+            /* Keep upload + send; hide secondary icons on phones */
+            #grok-search-toggle, .chat-tool-menu, #chat-voice-btn { display: none !important; }
+        }
+    </style>
 </head>
 
 <body>
@@ -44,7 +59,7 @@
     <header class="scholar-header glass-panel">
         <div class="header-left">
             <a href="#" class="scholar-logo" onclick="location.reload(); return false;">
-                <img src="assets/images/logo.png" alt="BioMedScholar AI Logo" class="logo-img" width="40" height="40"
+                <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230056D2'/%3E%3Cstop offset='1' stop-color='%2300B4A2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Cpath d='M24 14c10 8 6 12 16 20M40 14c-10 8-6 12-16 20M24 50c10-8 6-12 16-20M40 50c-10-8-6-12-16-20' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round'/%3E%3Cpath d='M25 22h14M25 42h14' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" alt="BioMedScholar AI Logo" class="logo-img" width="40" height="40"
                     style="border-radius: 50%; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);">
                 <span class="logo-text">BioMedScholar <span class="logo-scholar">AI</span></span>
             </a>
@@ -1876,7 +1891,7 @@
         <div class="footer-content"
             style="font-weight: 700; color: var(--text-primary); display: flex; align-items: center; justify-content: center; gap: 20px;">
             <div class="footer-logo">
-                <img src="assets/images/logo.png" alt="BioMedScholar AI Badge" width="24" height="24"
+                <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230056D2'/%3E%3Cstop offset='1' stop-color='%2300B4A2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Cpath d='M24 14c10 8 6 12 16 20M40 14c-10 8-6 12-16 20M24 50c10-8 6-12 16-20M40 50c-10-8-6-12-16-20' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round'/%3E%3Cpath d='M25 22h14M25 42h14' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" alt="BioMedScholar AI Badge" width="24" height="24"
                     style="border-radius: 50%; opacity: 0.8;">
             </div>
             <div class="footer-powered-by">

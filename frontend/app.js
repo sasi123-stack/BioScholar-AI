@@ -1856,6 +1856,7 @@ async function performSearch() {
 
     currentQuery = query;
     currentPage = 1;
+    fetchMaverickInsight(query, true);
 
     // Save to history
     saveSearchHistory(query);
@@ -2032,17 +2033,31 @@ function toggleClearButton() {
 /**
  * Fetches synthesized AI insight using Maverick RAG
  */
-async function fetchMaverickInsight(query) {
+let _insightToken = 0;
+let _insightQuery = '';
+let _insightAbort = null;
+
+async function fetchMaverickInsight(query, force = false) {
     const insightBox = document.getElementById('maverick-insight-box');
     const insightContent = document.getElementById('insight-content');
     const insightSources = document.getElementById('insight-sources');
 
-    if (!insightBox || !insightContent) return;
+    if (!insightBox || !insightContent || !query) return;
+    // Same query already loading/shown: don't refetch on every re-render
+    // (filter/sort/page changes call displayCurrentResults repeatedly).
+    if (!force && query === _insightQuery) return;
+    _insightQuery = query;
+    const token = ++_insightToken;
+    if (_insightAbort) _insightAbort.abort();
+    _insightAbort = new AbortController();
+    const isCurrent = () => token === _insightToken && query === currentQuery;
 
-    // Show box with loading skeleton
+    // Replace any previous query's synthesis immediately with a loading
+    // state naming the new query — never leave stale insight on screen.
     insightBox.classList.remove('hidden');
     insightContent.innerHTML = `
         <div class="insight-loading">
+            <p>Generating research insight for &ldquo;${escapeHtml(query)}&rdquo;&hellip;</p>
             <div class="insight-loading-line" style="width: 100%"></div>
             <div class="insight-loading-line" style="width: 90%"></div>
             <div class="insight-loading-line" style="width: 70%"></div>
@@ -2055,10 +2070,12 @@ async function fetchMaverickInsight(query) {
         const response = await fetch(`${MAVERICK_API_URL}/maverick/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: _insightAbort.signal,
             body: JSON.stringify({ question: query })
         });
 
         const data = await response.json();
+        if (!isCurrent()) return; // slower old query must not overwrite new
         updateSyncStatus('synced');
 
         if (data.status === 'success') {
@@ -2087,10 +2104,13 @@ async function fetchMaverickInsight(query) {
                     `;
                     }).join('');
             }
-        } else {
+        } else if (isCurrent()) {
+            _insightQuery = '';
             insightBox.classList.add('hidden');
         }
     } catch (error) {
+        if (error.name === 'AbortError' || !isCurrent()) return;
+        _insightQuery = '';
         updateSyncStatus('offline');
         console.warn('Maverick Insight failed:', error);
         insightBox.classList.add('hidden');
@@ -2114,6 +2134,17 @@ function clearAllQuickFilters() {
     // Reset slider
     const slider = document.getElementById('quick-alpha-slider');
     if (slider) slider.value = 50;
+    const alphaSlider = document.getElementById('alpha-slider');
+    if (alphaSlider) alphaSlider.value = 50;
+    updateAlphaLabel(50);
+
+    // Clear the local keyword filter too — leaving 'wolfram' in the box
+    // kept filtering the reset results down to "No matching results".
+    ['results-filter-input', 'sidebar-filter-input'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    currentPage = 1;
 
     updateSidebarUI();
 
@@ -2317,13 +2348,26 @@ function getResultYear(r) {
     return null;
 }
 
+const QUERY_SYNONYMS = {
+    'glp-1': ['glp-1', 'glp1', 'glucagon-like peptide-1', 'glucagon like peptide',
+              'semaglutide', 'liraglutide', 'tirzepatide', 'dulaglutide', 'exenatide'],
+    'crispr-cas9': ['crispr', 'cas9', 'gene editing'],
+    'crispr': ['crispr', 'cas9', 'gene editing'],
+    'mrna': ['mrna', 'messenger rna'],
+    'covid-19': ['covid-19', 'covid', 'sars-cov-2'],
+};
+
 function keywordMatchScore(r, query) {
     const terms = String(query || '').toLowerCase().split(/\s+/).filter(t => t.length > 2);
     if (!terms.length) return 0;
     const title = (r.title || '').toLowerCase();
     const abstract = (r.abstract || '').toLowerCase();
     let hits = 0;
-    terms.forEach(t => { if (title.includes(t)) hits += 2; else if (abstract.includes(t)) hits += 1; });
+    terms.forEach(t => {
+        const variants = QUERY_SYNONYMS[t] || [t];
+        if (variants.some(v => title.includes(v))) hits += 2;
+        else if (variants.some(v => abstract.includes(v))) hits += 1;
+    });
     return hits / (terms.length * 2);
 }
 
@@ -2333,7 +2377,12 @@ function applyAlphaRanking(results) {
     const maxScore = Math.max(...results.map(r => r.score || 0), 0.0001);
     results.forEach(r => {
         const semantic = (r.score || 0) / maxScore;
-        r._finalScore = (1 - alpha) * keywordMatchScore(r, currentQuery) + alpha * semantic;
+        const kw = keywordMatchScore(r, currentQuery);
+        r._finalScore = (1 - alpha) * kw + alpha * semantic;
+        // Saturated semantic scores (all 1.00) let off-topic papers rank
+        // beside exact matches for acronym/drug queries like GLP-1.
+        // Zero keyword/synonym match -> demote below any real match.
+        if (kw === 0) r._finalScore *= 0.25;
     });
     return results;
 }
@@ -4749,6 +4798,13 @@ function setExampleQuery(query) {
 
 function resetSearch() {
     if (headerSearchInput) headerSearchInput.value = '';
+    ['results-filter-input', 'sidebar-filter-input'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    _insightToken++; _insightQuery = '';
+    if (_insightAbort) _insightAbort.abort();
+    document.getElementById('maverick-insight-box')?.classList.add('hidden');
 
     // Clear results
     currentResults = [];
