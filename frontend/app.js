@@ -635,7 +635,7 @@ function initEventListeners() {
     });
 
     // Chatbot
-    document.getElementById('chat-send-btn')?.addEventListener('click', handleChatSubmit);
+    document.getElementById('chat-send-btn')?.addEventListener('click', () => handleChatSubmit(false));
     document.getElementById('chat-input')?.addEventListener('keypress', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -3504,7 +3504,8 @@ function handleChatSubmit(isVision = false) {
 
     updateSyncStatus('calculating');
 
-    const endpoint = isVision ? `${API_BASE_URL}/maverick/chat_with_image` : `${API_BASE_URL}/maverick/chat`;
+    const useVision = isVision === true || (Array.isArray(currentAttachments) && currentAttachments.length > 0);
+    const endpoint = useVision ? `${API_BASE_URL}/maverick/chat_with_image` : `${API_BASE_URL}/maverick/chat`;
 
     const body = {
         question: message,
@@ -3514,18 +3515,29 @@ function handleChatSubmit(isVision = false) {
         index: activePlugins.has('trials') ? 'clinical_trials' : 'pubmed'
     };
 
-    fetch(endpoint, {
+    const postChat = (payload) => fetch(endpoint, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'ngrok-skip-browser-warning': 'true'
         },
         signal: currentChatController.signal,
-        body: JSON.stringify(body)
-    })
-        .then(res => {
-            if (!res.ok) throw new Error(`Maverick API returned ${res.status}`);
-            return res.json();
+        body: JSON.stringify(payload)
+    }).then(async res => {
+        if (!res.ok) {
+            const detail = await res.text().catch(() => '');
+            const err = new Error(`Maverick API returned ${res.status}${detail ? ': ' + detail.slice(0, 160) : ''}`);
+            err.status = res.status;
+            throw err;
+        }
+        return res.json();
+    });
+
+    postChat(body)
+        .catch(err => {
+            if (err.name === 'AbortError' || (err.status && err.status < 500)) throw err;
+            // One retry with minimal payload (drops long context/attachments bloat)
+            return postChat({ question: message, context: [], attachments: [], user_id: 123, index: body.index });
         })
         .then(data => {
             updateSyncStatus('synced');
@@ -3854,13 +3866,14 @@ function getHistoryForAPI() {
     if (!history) return [];
 
     const messages = Array.from(history.querySelectorAll('.chat-message'))
-        .filter(m => !m.id || m.id !== 'chat-loading-indicator')
+        .filter(m => (!m.id || m.id !== 'chat-loading-indicator') && !m.querySelector('.chat-welcome-message'))
         .map(m => ({
             role: m.classList.contains('user') ? 'user' : 'assistant',
-            content: m.querySelector('.chat-answer-content')?.innerText || ""
-        }));
+            content: (m.querySelector('.chat-answer-content')?.innerText || "").trim().slice(0, 2000)
+        }))
+        .filter(m => m.content);
 
-    return messages.slice(-10); // Last 10 messages for context
+    return messages.slice(-6); // Last 6 non-empty messages for context
 }
 
 function toggleThinking(btn) {
