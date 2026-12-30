@@ -282,70 +282,110 @@ def _apply_filters_sort_alpha(results, request):
     return results
 
 # --- FALLBACK SEARCH (ENTREZ) ---
-def fallback_search_entrez(query: str, max_results: int = 20) -> List[Dict]:
-    """Fallback search using NCBI Entrez API."""
+def fallback_search_entrez(query: str, max_results: int = 20,
+                           date_from=None, date_to=None) -> List[Dict]:
+    """Live PubMed via NCBI E-utilities.
+
+    When a year range is given it is sent to PubMed itself
+    (mindate/maxdate, datetype=pdat) so old years are FETCHED,
+    not post-filtered out of the latest-results set.
+    """
     try:
-        from src.data_pipeline.pubmed_fetcher import PubMedFetcher
-        fetcher = PubMedFetcher(email="biomed-scholar-user@example.com")
-        
-        # Simple search usingEntrez
-        detailed_articles = fetcher.search_and_fetch(query, max_results=max_results)
-        
+        params = {"db": "pubmed", "term": query, "retmax": max_results,
+                  "retmode": "json", "sort": "relevance",
+                  "tool": "biomedscholar", "email": "biomed-scholar-user@example.com"}
+        if date_from or date_to:
+            params.update({"datetype": "pdat",
+                           "mindate": f"{date_from or 1900}/01/01",
+                           "maxdate": f"{date_to or 9999}/12/31"})
+        r = requests.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+                         params=params, timeout=15)
+        ids = r.json().get("esearchresult", {}).get("idlist", []) if r.status_code == 200 else []
+        if not ids:
+            return []
+        r = requests.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+                         params={"db": "pubmed", "id": ",".join(ids),
+                                 "retmode": "xml", "tool": "biomedscholar",
+                                 "email": "biomed-scholar-user@example.com"}, timeout=20)
+        if r.status_code != 200:
+            return []
+        import xml.etree.ElementTree as ET
         results = []
-        for doc in detailed_articles:
+        for art in ET.fromstring(r.content).iter("PubmedArticle"):
+            def txt(path):
+                el = art.find(path)
+                return "".join(el.itertext()).strip() if el is not None else ""
+            cands = [txt(".//PubDate/Year"), txt(".//ArticleDate/Year"),
+                     txt(".//PubMedPubDate[@PubStatus='pubmed']/Year")]
+            year = next((y for y in cands if y and (not (date_from or date_to)
+                         or (date_from or 1900) <= int(y[:4]) <= (date_to or 9999))),
+                        next((y for y in cands if y), ""))
+            if not year:
+                import re as _re
+                m = _re.search(r"\d{4}", txt(".//PubDate/MedlineDate"))
+                year = m.group() if m else ""
+            authors = []
+            for a in art.findall(".//AuthorList/Author"):
+                name = " ".join(x for x in (a.findtext("ForeName", ""), a.findtext("LastName", "")) if x)
+                if name: authors.append(name)
+            abstract = " ".join("".join(e.itertext()).strip()
+                                for e in art.findall(".//Abstract/AbstractText"))
+            pmid = txt(".//PMID")
             results.append({
-                "id": doc.get("pmid", "unknown"),
-                "title": doc.get("title", "No Title"),
-                "authors": doc.get("authors", []),
-                "journal": doc.get("journal", "PubMed"),
-                "year": str(doc.get("publication_year", "")),
-                "abstract": doc.get("abstract", ""),
-                "score": 1.0,
+                "id": pmid or "unknown", "title": txt(".//ArticleTitle") or "No Title",
+                "authors": authors, "journal": txt(".//Journal/Title") or "PubMed",
+                "year": year[:4], "abstract": abstract, "score": 1.0,
                 "source": "pubmed",
-                "metadata": {
-                    "pmid": doc.get("pmid", ""),
-                    "source": "pubmed"
-                }
-            })
+                "metadata": {"pmid": pmid, "source": "pubmed",
+                             "publication_year": year[:4]}})
         return results
     except Exception as e:
         logger.error(f"Fallback search failed: {e}")
         return []
 
-def fallback_search_trials(query: str, max_results: int = 10) -> List[Dict]:
-    """Fallback search using ClinicalTrials.gov API v2."""
+def fallback_search_trials(query: str, max_results: int = 10,
+                           date_from=None, date_to=None) -> List[Dict]:
+    """Live ClinicalTrials.gov API v2; year range sent as StartDate filter."""
     try:
-        # Search studies matching the query
-        url = f"https://clinicaltrials.gov/api/v2/studies?query.term={query}&pageSize={max_results}"
-        resp = requests.get(url, timeout=5)
+        params = {"query.term": query, "pageSize": max_results}
+        if date_from or date_to:
+            lo, hi = date_from or 1900, date_to or 9999
+            params["filter.advanced"] = f"AREA[StartDate]RANGE[{lo}-01-01,{hi}-12-31]"
+        resp = requests.get("https://clinicaltrials.gov/api/v2/studies",
+                            params=params, timeout=15)
         if resp.status_code == 200:
-            data = resp.json()
             results = []
-            for study in data.get("studies", []):
+            for study in resp.json().get("studies", []):
                 protocol = study.get("protocolSection", {})
                 id_info = protocol.get("identificationModule", {})
                 status_box = protocol.get("statusModule", {})
                 description = protocol.get("descriptionModule", {})
                 nct_id = id_info.get("nctId", "N/A")
-                
+                start = (status_box.get("startDateStruct", {}).get("date", "")
+                         or status_box.get("studyFirstPostDateStruct", {}).get("date", ""))
                 results.append({
-                    "id": nct_id,
-                    "title": id_info.get("briefTitle", "No Title"),
+                    "id": nct_id, "title": id_info.get("briefTitle", "No Title"),
                     "authors": id_info.get("organization", {}).get("fullName", "N/A"),
-                    "journal": "ClinicalTrials.gov",
-                    "year": status_box.get("startDateStruct", {}).get("value", "")[:4],
+                    "journal": "ClinicalTrials.gov", "year": start[:4],
                     "abstract": description.get("briefSummary", ""),
-                    "score": 0.5,
-                    "source": "clinical_trials",
-                    "metadata": {
-                        "nct_id": nct_id,
-                        "source": "clinical_trials"
-                    }
-                })
+                    "score": 0.5, "source": "clinical_trials",
+                    "metadata": {"nct_id": nct_id, "source": "clinical_trials",
+                                 "start_date": start, "publication_year": start[:4]}})
             return results
     except Exception as e:
         logger.warning(f"Clinical Trials fallback failed: {e}")
     return []
+
+def _live_date_fetch(request, max_each):
+    """Fetch that year's literature/trials live (old-year filter fix)."""
+    out = []
+    if request.index in ('both', 'pubmed', None, ''):
+        out.extend(fallback_search_entrez(request.query, max_each,
+                                          request.date_from, request.date_to))
+    if request.index in ('both', 'clinical_trials', None, ''):
+        out.extend(fallback_search_trials(request.query, max_each,
+                                          request.date_from, request.date_to))
+    return out
 
 # --- FASTAPI APP ---
 app = FastAPI(
@@ -614,6 +654,14 @@ async def search(request: SearchRequest):
                     })
                 
                 results = _apply_filters_sort_alpha(results, request)
+                if (request.date_from or request.date_to) and len(results) < request.max_results:
+                    # Seeded index holds recent docs only; fetch that year live.
+                    half = max(5, request.max_results // 2)
+                    seen = {str(r.get('id')) for r in results}
+                    for r in _live_date_fetch(request, half):
+                        if str(r.get('id')) not in seen:
+                            results.append(r); seen.add(str(r.get('id')))
+                    results = _apply_filters_sort_alpha(results, request)[:request.max_results]
                 return {
                     "query": request.query,
                     "total_results": len(results),
@@ -633,14 +681,14 @@ async def search(request: SearchRequest):
         query_trials = request.index in ('both', 'clinical_trials', None, '')
         
         max_each = request.max_results // 2 if query_pubmed and query_trials else request.max_results
-        if request.date_from or request.date_to:
-            max_each = min(100, max_each * 3)  # post-filter needs headroom
-        
         if query_pubmed:
-            fallback_results.extend(fallback_search_entrez(request.query, max_results=max_each))
-            
+            fallback_results.extend(fallback_search_entrez(
+                request.query, max_results=max_each,
+                date_from=request.date_from, date_to=request.date_to))
         if query_trials:
-            fallback_results.extend(fallback_search_trials(request.query, max_results=max_each))
+            fallback_results.extend(fallback_search_trials(
+                request.query, max_results=max_each,
+                date_from=request.date_from, date_to=request.date_to))
 
         fallback_results = _apply_filters_sort_alpha(fallback_results, request)[:request.max_results]
         return {
