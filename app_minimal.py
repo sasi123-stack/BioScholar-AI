@@ -258,6 +258,47 @@ def _result_year(r):
     m = __import__("re").search(r"\d{4}", raw)
     return int(m.group()) if m else None
 
+_QUERY_SYNONYMS = {
+    "glp-1": ["glp-1", "glp1", "glucagon-like peptide-1", "glucagon like peptide",
+              "semaglutide", "liraglutide", "tirzepatide", "dulaglutide", "exenatide"],
+    "crispr-cas9": ["crispr", "cas9", "gene editing"],
+    "crispr": ["crispr", "cas9", "gene editing"],
+    "mrna": ["mrna", "messenger rna"],
+    "covid-19": ["covid-19", "covid", "sars-cov-2"],
+}
+
+def _keyword_score(query, title, abstract):
+    terms = [t for t in query.lower().split() if len(t) > 2]
+    if not terms:
+        return 0.0
+    title, abstract = (title or "").lower(), (abstract or "").lower()
+    hits = 0
+    for t in terms:
+        variants = _QUERY_SYNONYMS.get(t, [t])
+        if any(v in title for v in variants):
+            hits += 2
+        elif any(v in abstract for v in variants):
+            hits += 1
+    return hits / (len(terms) * 2)
+
+# Trends/promoted topics + clear biomedical terms the Telegram guard
+# rejected (e.g. clicking "CRISPR-Cas9 Editing" returned no results).
+_BIOMED_EXTRA = ("crispr", "cas9", "gene editing", "mrna", "immunotherapy",
+                 "radiology", "vision ai", "microbiome", "alzheimer",
+                 "inflammation", "covid", "breast cancer", "type 2 diabetes",
+                 "glp-1", "semaglutide", "oncology", "cardiology", "neurology")
+
+def _is_biomedical_extra(query):
+    q = (query or "").lower()
+    return any(t in q for t in _BIOMED_EXTRA)
+
+def _expanded_live_query(query):
+    """Expand GLP-1 so live PubMed/trials fetch on-topic records."""
+    if "glp-1" in query.lower() or "glp1" in query.lower():
+        return ('("GLP-1" OR "glucagon-like peptide-1" OR semaglutide '
+                'OR liraglutide OR tirzepatide OR dulaglutide OR exenatide)')
+    return query
+
 def _apply_filters_sort_alpha(results, request):
     """Year filter + KEY-SEM alpha blend + sort, applied to every source."""
     if request.date_from or request.date_to:
@@ -265,14 +306,14 @@ def _apply_filters_sort_alpha(results, request):
         results = [r for r in results
                    if (y := _result_year(r)) is not None and lo <= y <= hi]
     alpha = min(1.0, max(0.0, request.alpha if request.alpha is not None else 0.5))
-    terms = [t for t in request.query.lower().split() if len(t) > 2]
     max_score = max([r.get("score") or 0 for r in results] + [0.0001])
     for r in results:
-        title, abstract = (r.get("title") or "").lower(), (r.get("abstract") or "").lower()
-        kw = (sum(2 if t in title else 1 if t in abstract else 0 for t in terms)
-              / (len(terms) * 2)) if terms else 0
+        kw = _keyword_score(request.query, r.get("title"), r.get("abstract"))
         r["original_score"] = r.get("score")
-        r["score"] = round((1 - alpha) * kw + alpha * ((r.get("score") or 0) / max_score), 4)
+        blended = (1 - alpha) * kw + alpha * ((r.get("score") or 0) / max_score)
+        if kw == 0:
+            blended *= 0.25  # off-topic for acronym/drug queries (GLP-1)
+        r["score"] = round(blended, 4)
     if request.sort_by == "date_desc":
         results.sort(key=lambda r: (_result_year(r) or 0, r["score"]), reverse=True)
     elif request.sort_by == "date_asc":
@@ -379,11 +420,12 @@ def fallback_search_trials(query: str, max_results: int = 10,
 def _live_date_fetch(request, max_each):
     """Fetch that year's literature/trials live (old-year filter fix)."""
     out = []
+    live_query = _expanded_live_query(request.query)
     if request.index in ('both', 'pubmed', None, ''):
-        out.extend(fallback_search_entrez(request.query, max_each,
+        out.extend(fallback_search_entrez(live_query, max_each,
                                           request.date_from, request.date_to))
     if request.index in ('both', 'clinical_trials', None, ''):
-        out.extend(fallback_search_trials(request.query, max_each,
+        out.extend(fallback_search_trials(live_query, max_each,
                                           request.date_from, request.date_to))
     return out
 
@@ -580,7 +622,7 @@ async def search(request: SearchRequest):
             request.index = 'both'
         try:
             from telegram_commands import is_biomedical_query
-            if not is_biomedical_query(request.query):
+            if not _is_biomedical_extra(request.query) and not is_biomedical_query(request.query):
                 return {"query": request.query, "total_results": 0, "results": [],
                         "warning": "Biomedical literature and clinical trials only. Try diabetes, cancer, GLP-1, hypertension, or nipah virus.",
                         "engine": "biomedical_only", "sources": ["PubMed", "ClinicalTrials.gov"]}
@@ -654,8 +696,14 @@ async def search(request: SearchRequest):
                     })
                 
                 results = _apply_filters_sort_alpha(results, request)
-                if (request.date_from or request.date_to) and len(results) < request.max_results:
-                    # Seeded index holds recent docs only; fetch that year live.
+                matched = sum(1 for r in results
+                              if _keyword_score(request.query, r.get('title'),
+                                                r.get('abstract')) > 0)
+                poor_relevance = bool(results) and matched / len(results) < 0.5
+                if len(results) < request.max_results or poor_relevance:
+                    # Seeded index is small/recent (and tokenises GLP-1 into
+                    # glp+1, matching sFlt-1 etc.); fetch live on-topic
+                    # PubMed/trials, merge, and re-rank.
                     half = max(5, request.max_results // 2)
                     seen = {str(r.get('id')) for r in results}
                     for r in _live_date_fetch(request, half):
@@ -681,13 +729,14 @@ async def search(request: SearchRequest):
         query_trials = request.index in ('both', 'clinical_trials', None, '')
         
         max_each = request.max_results // 2 if query_pubmed and query_trials else request.max_results
+        live_query = _expanded_live_query(request.query)
         if query_pubmed:
             fallback_results.extend(fallback_search_entrez(
-                request.query, max_results=max_each,
+                live_query, max_results=max_each,
                 date_from=request.date_from, date_to=request.date_to))
         if query_trials:
             fallback_results.extend(fallback_search_trials(
-                request.query, max_results=max_each,
+                live_query, max_results=max_each,
                 date_from=request.date_from, date_to=request.date_to))
 
         fallback_results = _apply_filters_sort_alpha(fallback_results, request)[:request.max_results]
