@@ -61,14 +61,16 @@ ALIASES = {
     "virus": "lab", "nipah": "lab",
 }
 
-# Verified biomedical mp4s (HEAD-checked 200, <20 MB Telegram URL limit).
-# VIDEO_DNA: NHGRI/genome.gov ENCODE animation depicting DNA "switches"
-# in human/mouse genomes (credit: Ernesto Del Aguila III, NHGRI) --
-# https://www.genome.gov/news/news-release/NHGRI-funded-project-creates-encyclopedia-detailing-inner-workings-of-human-and-mouse-genomes
-# Replaces a Pexels AIGC clip that showed unrelated content (woman/headphones).
-VIDEO_DNA = "https://www.genome.gov/sites/default/files/media/videos/2020-07/neon_encode3.mp4"
-# VIDEO_LAB: microscope-only footage (Kindel Media / Pexels 8326170).
-VIDEO_LAB = "https://videos.pexels.com/video-files/8326170/8326170-hd_1280_720_30fps.mp4"
+# Verified biomedical mp4s WITH AUDIO NARRATION (ffprobe-checked 30 Dec 2026:
+# h264 640x360 + AAC stereo 44.1 kHz, non-silent volumedetect, <20 MB
+# Telegram URL limit, Accept-Ranges: bytes for streaming).
+# VIDEO_DNA: CSHL DNA Learning Center "DNA replication animation, 3D
+# animation with basic narration" (ID 15509), 65 s, 8.2 MB.
+# https://dnalc.cshl.edu/view/15509-DNA-replication-animation-3D-animation-with-basic-narration.html
+VIDEO_DNA = "https://content.dnalc.org/content/c15/15509/replication_basic.mp4"
+# VIDEO_LAB: CSHL DNA Learning Center "Sanger method of DNA sequencing,
+# 3D animation with narration" (ID 15479), 51 s, 6.2 MB -- lab technique.
+VIDEO_LAB = "https://content.dnalc.org/content/c15/15479/29_sanger_sequencing.mp4"
 
 _rotate = itertools.cycle(TOPICS)
 
@@ -124,7 +126,7 @@ def handle_media_command(text: str, chat_id) -> dict | None:
             "method": "sendVideo",
             "chat_id": chat_id,
             "video": url,
-            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video ✅ Try /search diabetes",
+            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Try /search diabetes",
             "parse_mode": "HTML",
             "supports_streaming": True,
         }
