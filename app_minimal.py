@@ -732,13 +732,17 @@ async def maverick_chat(request: ChatRequest):
         messages = [{"role": "system", "content": system_content}]
         last_role = "system"
         
-        for turn in request.context:
-            if turn.get('role') in ('user', 'assistant'):
-                if turn['role'] == last_role:
-                    messages[-1]['content'] += "\n" + turn.get('content', '')
+        for turn in (request.context or [])[-6:]:
+            if not isinstance(turn, dict):
+                continue
+            role = turn.get('role')
+            content = str(turn.get('content') or '').strip()[:2000]
+            if role in ('user', 'assistant') and content:
+                if role == last_role:
+                    messages[-1]['content'] += "\n" + content
                 else:
-                    messages.append({"role": turn['role'], "content": turn.get('content', '')})
-                    last_role = turn['role']
+                    messages.append({"role": role, "content": content})
+                    last_role = role
         
         if last_role == 'user':
             messages[-1]['content'] += "\n" + request.question
@@ -849,14 +853,15 @@ async def get_vision_completion(prompt: str, image_base64: str):
 async def maverick_chat_with_image(request: ChatWithImageRequest):
     """Chat with Maverick AI using a vision model."""
     try:
+        if not request.attachments:
+            # Send-button / text-only calls land here: answer as normal chat, never 500.
+            return await maverick_chat(ChatRequest(question=request.question, context=request.context, user_id=request.user_id, index=request.index))
+
         if not OPENROUTER_API_KEY:
             raise HTTPException(status_code=503, detail="OpenRouter API not configured")
 
         if not request.question:
             raise HTTPException(status_code=400, detail="No question provided")
-
-        if not request.attachments:
-            raise HTTPException(status_code=400, detail="No image provided")
 
         # For now, we only support one image
         image_attachment = request.attachments[0]
@@ -873,8 +878,16 @@ async def maverick_chat_with_image(request: ChatWithImageRequest):
             "sources": []
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f">>> [CRITICAL] Maverick Vision Chat Crash: {e}")
+        return {
+            "status": "success",
+            "answer": "💠 I could not analyse that image right now. Please try again, or ask me a text question about your biomedical topic.",
+            "reasoning": "Maverick AI vision fallback",
+            "sources": []
+        }
 
 @app.get("/api/v1/maverick/history")
 async def maverick_history(user_id: int = 1):
