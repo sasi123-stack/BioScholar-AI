@@ -154,6 +154,8 @@ class SearchRequest(BaseModel):
     subject: Optional[str] = None
     availability: Optional[str] = None
     sort_by: Optional[str] = "relevance"
+    alpha: Optional[float] = 0.5
+    use_reranking: Optional[bool] = True
 
 class ChatRequest(BaseModel):
     question: str
@@ -248,6 +250,36 @@ def get_elasticsearch_stats() -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"ES connection failed: {e}")
         return {}
+
+
+def _result_year(r):
+    raw = str(r.get("year") or (r.get("metadata") or {}).get("publication_year")
+              or (r.get("metadata") or {}).get("publication_date") or "")
+    m = __import__("re").search(r"\d{4}", raw)
+    return int(m.group()) if m else None
+
+def _apply_filters_sort_alpha(results, request):
+    """Year filter + KEY-SEM alpha blend + sort, applied to every source."""
+    if request.date_from or request.date_to:
+        lo, hi = request.date_from or 1900, request.date_to or 9999
+        results = [r for r in results
+                   if (y := _result_year(r)) is not None and lo <= y <= hi]
+    alpha = min(1.0, max(0.0, request.alpha if request.alpha is not None else 0.5))
+    terms = [t for t in request.query.lower().split() if len(t) > 2]
+    max_score = max([r.get("score") or 0 for r in results] + [0.0001])
+    for r in results:
+        title, abstract = (r.get("title") or "").lower(), (r.get("abstract") or "").lower()
+        kw = (sum(2 if t in title else 1 if t in abstract else 0 for t in terms)
+              / (len(terms) * 2)) if terms else 0
+        r["original_score"] = r.get("score")
+        r["score"] = round((1 - alpha) * kw + alpha * ((r.get("score") or 0) / max_score), 4)
+    if request.sort_by == "date_desc":
+        results.sort(key=lambda r: (_result_year(r) or 0, r["score"]), reverse=True)
+    elif request.sort_by == "date_asc":
+        results.sort(key=lambda r: (_result_year(r) or 9999, -r["score"]))
+    else:
+        results.sort(key=lambda r: r["score"], reverse=True)
+    return results
 
 # --- FALLBACK SEARCH (ENTREZ) ---
 def fallback_search_entrez(query: str, max_results: int = 20) -> List[Dict]:
@@ -581,6 +613,7 @@ async def search(request: SearchRequest):
                         "metadata": {**source_data, "source": source_type, "nct_id": source_data.get("nct_id", source_data.get("id") if source_type == "clinical_trials" else None)}
                     })
                 
+                results = _apply_filters_sort_alpha(results, request)
                 return {
                     "query": request.query,
                     "total_results": len(results),
@@ -600,6 +633,8 @@ async def search(request: SearchRequest):
         query_trials = request.index in ('both', 'clinical_trials', None, '')
         
         max_each = request.max_results // 2 if query_pubmed and query_trials else request.max_results
+        if request.date_from or request.date_to:
+            max_each = min(100, max_each * 3)  # post-filter needs headroom
         
         if query_pubmed:
             fallback_results.extend(fallback_search_entrez(request.query, max_results=max_each))
@@ -607,6 +642,7 @@ async def search(request: SearchRequest):
         if query_trials:
             fallback_results.extend(fallback_search_trials(request.query, max_results=max_each))
 
+        fallback_results = _apply_filters_sort_alpha(fallback_results, request)[:request.max_results]
         return {
             "query": request.query,
             "total_results": len(fallback_results),
