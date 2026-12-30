@@ -48,7 +48,7 @@ var isVercel = window.location.hostname.includes('vercel.app');
 
 // Backend URLs for different environments
 // Main biomedical search API
-var HF_BACKEND_URL = 'https://sasidhara123-biomed-scholar-api.hf.space/api/v1';
+var HF_BACKEND_URL = 'https://sasidhara123-maverick-ai-bot.hf.space/api/v1'; // patched backend (date_from/date_to, alpha, sort); old biomed-scholar-api ignores filters
 
 // Maverick AI Bot (same API space - endpoints served under /api/v1/)
 var MAVERICK_API_URL = 'https://sasidhara123-maverick-ai-bot.hf.space/api/v1';
