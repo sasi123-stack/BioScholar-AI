@@ -32,7 +32,7 @@ load_dotenv()
 
 # --- DNS PATCH FOR HUGGING FACE SPACES ---
 _original_getaddrinfo = socket.getaddrinfo
-DNS_PRIORITY_HOSTS = ["api.groq.com", "google.com", "huggingface.co", "openrouter.ai", "ncbi.nlm.nih.gov"]
+DNS_PRIORITY_HOSTS = ["api.groq.com", "google.com", "huggingface.co", "openrouter.ai", "ncbi.nlm.nih.gov","bonsaisearch.net","clinicaltrials.gov"]
 
 def custom_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     host_str = host.decode('utf-8') if isinstance(host, bytes) else str(host)
@@ -81,9 +81,11 @@ OPENROUTER_API_KEY = get_first_configured_api_key([
 MODEL_NAME = "openai/gpt-oss-120b"
 VISION_MODEL = "meta-llama/llama-3.2-11b-vision-instruct:free"
 DB_FILE = "/tmp/conversation_history.db" if os.path.exists("/tmp") else "local_memory.db"
-ES_HOST = os.getenv("ELASTICSEARCH_HOST", "assertive-mahogany-1m2hcasg.us-east-1.bonsaisearch.net")
-ES_USER = os.getenv("ELASTICSEARCH_USER", "0204784e62")
-ES_PASS = os.getenv("ELASTICSEARCH_PASSWORD", "38aa998d6c5c2891232c")
+ES_HOST = os.getenv("ELASTICSEARCH_HOST", "").strip().removeprefix("https://").removeprefix("http://").removesuffix("/")
+ES_USER = os.getenv("ELASTICSEARCH_USER", "").strip()
+ES_PASS = os.getenv("ELASTICSEARCH_PASSWORD", "").strip().strip('"').strip("'")
+if "://" in ES_PASS and "@" in ES_PASS:
+    ES_PASS = ES_PASS.split("://", 1)[1].rsplit("@", 1)[0].split(":", 1)[-1]
 
 OPENROUTER_API_BASE = (
     os.getenv("OPENROUTER_API_BASE")
@@ -94,6 +96,24 @@ OPENROUTER_API_BASE = (
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 RUN_BOT = os.getenv("RUN_BOT_THREAD", "false")
 
+_ES_READY = False
+_ES_ERROR = ""
+def ensure_es_indices(client):
+    global _ES_READY
+    if _ES_READY:
+        return
+    mapping = {"mappings": {"properties": {"title": {"type": "text"}, "abstract": {"type": "text"}, "summary": {"type": "text"}, "authors": {"type": "text"}, "journal": {"type": "text"}, "sponsor": {"type": "text"}, "year": {"type": "keyword"}}}}
+    for index_name, fetcher in (("pubmed_articles", fallback_search_entrez), ("clinical_trials", fallback_search_trials)):
+        try:
+            if not client.indices.exists(index=index_name):
+                client.indices.create(index=index_name, body={"settings": {"number_of_shards": 1, "number_of_replicas": 0}, **mapping})
+            if True:
+                for doc in [d for _t in ("cancer", "diabetes", "nipah virus", "tuberculosis", "malaria") for d in fetcher(_t, max_results=5)]:
+                    body = {"title": doc.get("title", ""), "abstract": doc.get("abstract", ""), "summary": doc.get("abstract", ""), "authors": str(doc.get("authors", "")), "journal": doc.get("journal", ""), "sponsor": str(doc.get("authors", "")), "year": str(doc.get("year", ""))}
+                    client.index(index=index_name, id=str(doc.get("id") or doc.get("title", "doc"))[:100], body=body, refresh=True)
+        except Exception as e:
+            globals()["_ES_ERROR"] = f"{index_name}: {e}"[:300]; logger.warning(f"ES index setup failed for {index_name}: {e}")
+    _ES_READY = True
 # --- ES CONNECTION HELPER ---
 def get_es_client():
     """Try Local ES first, then Bonsai."""
@@ -107,15 +127,17 @@ def get_es_client():
         pass
         
     # 2. Try Bonsai (Remote)
+    if not (ES_HOST and ES_USER and ES_PASS):
+        return None, None
     try:
         from opensearchpy import OpenSearch
         client = OpenSearch(
             hosts=[{'host': ES_HOST, 'port': 443}],
             http_auth=(ES_USER, ES_PASS),
-            use_ssl=True, verify_certs=True, timeout=3
+            use_ssl=True, verify_certs=True, timeout=10
         )
         if client.ping():
-            return client, "bonsai"
+            ensure_es_indices(client); return client, "bonsai"
     except:
         pass
         
@@ -181,6 +203,24 @@ def save_message(user_id: int, role: str, content: str):
         conn.close()
     except:
         pass
+
+def load_ai_messages(chat_id, from_id, text):
+    ids = [i for i in dict.fromkeys((chat_id, from_id)) if i]
+    memories, history = [], []
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        conn.execute("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, content TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        ph = ",".join("?" * len(ids))
+        memories = [r[0] for r in conn.execute(f"SELECT content FROM memories WHERE user_id IN ({ph}) ORDER BY id", ids).fetchall() if r[0]]
+        rows = conn.execute(f"SELECT role, content FROM history WHERE user_id IN ({ph}) ORDER BY rowid DESC LIMIT 20", ids).fetchall()
+        conn.close()
+        history = [{"role": r[0] if r[0] in ("user", "assistant") else "user", "content": str(r[1])[:2000]} for r in reversed(rows) if r[1]]
+    except Exception as e:
+        logger.warning(f"memory/history load failed: {e}")
+    system = "You are BioMaverick AI, a biomedical research assistant. Answer helpfully and concisely in plain text (no HTML tags)."
+    if memories:
+        system += chr(10) + chr(10) + "Saved memories about this user (saved via /remember; treat them as true, use them when answering, including the user name, and prefer them over any conflicting earlier reply):" + chr(10) + chr(10).join("- " + str(m) for m in memories)
+    return [{"role": "system", "content": system}] + history + [{"role": "user", "content": text}]
 
 # --- ELASTICSEARCH/OPENSEARCH FUNCTIONS ---
 def get_elasticsearch_stats() -> Dict[str, Any]:
@@ -300,6 +340,11 @@ async def startup_event():
     """Initialize on startup."""
     print(">>> [STARTUP] Initializing BioMed Scholar API...", flush=True)
     init_db()
+    try:
+        from telegram_commands import set_my_commands
+        await set_my_commands(TELEGRAM_BOT_TOKEN)
+    except Exception:
+        pass
     print(">>> [STARTUP] API ready", flush=True)
 
 # Mount frontend assets
@@ -336,6 +381,45 @@ async def favicon():
     if os.path.exists(favicon_path):
         return FileResponse(favicon_path, media_type="image/svg+xml")
     return {"message": "favicon not found"}
+
+@app.post("/api/v1/telegram/webhook")
+async def telegram_webhook(update: dict):
+    msg = update.get("message") or update.get("edited_message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    text = (msg.get("text") or "").strip()
+    if not chat_id or not text:
+        return {"ok": True}
+    from telegram_media import handle_media_command
+    media_payload = handle_media_command(text, chat_id)
+    if media_payload:
+        save_message(chat_id, "user", text)
+        save_message(chat_id, "assistant", media_payload.get("caption", media_payload["method"]))
+        return media_payload
+    from telegram_commands import handle_command
+    cmd_reply = await handle_command(text, chat_id, {"db_file": DB_FILE, "get_es_client": get_es_client, "search_pubmed": fallback_search_entrez, "search_trials": fallback_search_trials, "groq_key": GROQ_API_KEY, "model": MODEL_NAME})
+    if cmd_reply is not None:
+        reply = cmd_reply
+    elif text.startswith("/start") or text.startswith("/help"):
+        reply = "Welcome to BioMaverick AI! Ask me a biomedical or life-science question, or use /help."
+    elif text.startswith("/"):
+        reply = "Commands: /start and /help. Or just ask a biomedical question."
+    else:
+        reply = "Sorry, I could not generate a response right now. Please try again."
+        key = GROQ_API_KEY if cmd_reply is None and not text.startswith("/") else None
+        if key:
+            try:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    r = await client.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {key}"}, json={"model": MODEL_NAME, "messages": load_ai_messages(chat_id, (msg.get("from") or {}).get("id"), text)})
+                    if r.status_code != 200:
+                        logger.error(f"Telegram webhook Groq error: model={MODEL_NAME} status={r.status_code} body={r.text[:500]}")
+                    elif r.status_code == 200:
+                        reply = (r.json()["choices"][0]["message"].get("content") or reply)
+            except Exception as e:
+                logger.error(f"Telegram webhook AI error: {type(e).__name__}: {e}")
+    if not text.startswith("/clear"):
+        save_message(chat_id, "user", text)
+        save_message(chat_id, "assistant", reply)
+    return {"method": "sendMessage", "chat_id": chat_id, "text": reply[:4000], "parse_mode": "HTML"}
 
 @app.get("/api/v1/health")
 async def health():
@@ -406,7 +490,7 @@ async def diagnostic():
         error = str(e)
         
     return {
-        "bonsai": False,
+        "bonsai": get_es_client()[1] == "bonsai", "es_error": _ES_ERROR, "es_host_set": bool(ES_HOST), "es_user_set": bool(ES_USER), "es_pass_set": bool(ES_PASS),
         "entrez": entrez_test,
         "entrez_error": error,
         "version": "2.1.6",
@@ -419,6 +503,17 @@ async def search(request: SearchRequest):
     try:
         if not request.query:
             return {"query": "", "total_results": 0, "results": [], "warning": "No query provided"}
+        # Biomedical literature and clinical trials only (PubMed + ClinicalTrials.gov).
+        if request.index not in ('both', 'pubmed', 'clinical_trials', None, ''):
+            request.index = 'both'
+        try:
+            from telegram_commands import is_biomedical_query
+            if not is_biomedical_query(request.query):
+                return {"query": request.query, "total_results": 0, "results": [],
+                        "warning": "Biomedical literature and clinical trials only. Try diabetes, cancer, GLP-1, hypertension, or nipah virus.",
+                        "engine": "biomedical_only", "sources": ["PubMed", "ClinicalTrials.gov"]}
+        except Exception:
+            pass
         
         # Attempt Primary: OpenSearch
         client, engine = get_es_client()
@@ -429,37 +524,9 @@ async def search(request: SearchRequest):
                     indices = 'pubmed_articles'
                 elif request.index == 'clinical_trials':
                     indices = 'clinical_trials'
-                elif request.index == 'google':
-                    # Handle Web Search via Serper API
-                    tool = WebSearchTool()
-                    web_results = await tool.search(request.query, num_results=request.max_results)
-                    results = []
-                    for res in web_results:
-                        results.append({
-                            "id": f"google_{hash(res['link'])}",
-                            "title": res.get("title", "No Title"),
-                            "authors": "Web Search (Google)",
-                            "journal": res.get("link"), # Using link as journal/source
-                            "year": "2026", # Placeholder for web search
-                            "abstract": res.get("snippet", ""),
-                            "score": 1.0,
-                            "source": "google",
-                            "link": res.get("link"),
-                            "url": res.get("link"),
-                            "metadata": {
-                                "link": res.get("link"),
-                                "url": res.get("link"),
-                                "source": "google"
-                            }
-                        })
-                    return {
-                        "query": request.query,
-                        "total_results": len(results),
-                        "results": results,
-                        "search_time_ms": 0,
-                        "engine": "web_search"
-                    }
                 else:
+                    # Biomedical literature + clinical trials only; any other
+                    # index value (incl. 'google') is coerced to both sources.
                     indices = 'pubmed_articles,clinical_trials'
                 
                 es_query = {
@@ -529,8 +596,8 @@ async def search(request: SearchRequest):
         fallback_results = []
         
         # Determine sources to query
-        query_pubmed = request.index in ('both', 'pubmed')
-        query_trials = request.index in ('both', 'clinical_trials')
+        query_pubmed = request.index in ('both', 'pubmed', None, '')
+        query_trials = request.index in ('both', 'clinical_trials', None, '')
         
         max_each = request.max_results // 2 if query_pubmed and query_trials else request.max_results
         
@@ -540,28 +607,6 @@ async def search(request: SearchRequest):
         if query_trials:
             fallback_results.extend(fallback_search_trials(request.query, max_results=max_each))
 
-        if request.index == 'google':
-            tool = WebSearchTool()
-            web_results = await tool.search(request.query, num_results=request.max_results)
-            for res in web_results:
-                fallback_results.append({
-                    "id": f"google_{hash(res['link'])}",
-                    "title": res.get("title", "No Title"),
-                    "authors": "Web Search (Google)",
-                    "journal": res.get("link"),
-                    "year": "2026",
-                    "abstract": res.get("snippet", ""),
-                    "score": 1.0,
-                    "source": "google",
-                    "link": res.get("link"),
-                    "url": res.get("link"),
-                    "metadata": {
-                        "link": res.get("link"),
-                        "url": res.get("link"),
-                        "source": "google"
-                    }
-                })
-        
         return {
             "query": request.query,
             "total_results": len(fallback_results),

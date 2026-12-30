@@ -129,6 +129,16 @@ def _google_video(query):
     return None
 
 
+_BIOMED_WORDS = {"diabetes","cancer","heart","brain","dna","gene","virus","clinical","trial","pubmed","medical","biomedical","hypertension","glp-1","nipah","cell","protein","vaccine","drug","disease","patient","lab","research","microscope","blood","glucose","insulin","tumor","neuron","genetics"}
+def _is_biomedical(arg):
+    words=set((arg or "").lower().replace("-"," ").split())
+    return bool(words & _BIOMED_WORDS) or "glp-1" in (arg or "").lower()
+def _biomedical_only(chat_id, arg=""):
+    return {"method":"sendMessage","chat_id":chat_id,
+            "text":"<b>Biomedical only</b>\n\nSorry, images and videos are biomedical topics only.\nTry /image diabetes or /video dna.\nSearch: /search diabetes (PubMed + clinical trials only)",
+            "parse_mode":"HTML"}
+
+
 def handle_media_command(text, chat_id):
     parts = (text or "").strip().split(maxsplit=1)
     if not parts:
@@ -137,8 +147,8 @@ def handle_media_command(text, chat_id):
     arg = parts[1].strip() if len(parts) > 1 else ""
 
     if cmd == "/image":
-        if _valid_https(arg):
-            url, title, line = arg, "BioMedScholar AI", "Medical image ✅"
+        if _valid_https(arg) or (arg and not _topic(arg) and not _is_biomedical(arg)):
+            return _biomedical_only(chat_id, arg)
         elif os.getenv("BOT_IMAGE_URL"):
             key = _topic(arg) or next(_rotate)
             title, _, line, _, _ = TOPICS[key]
@@ -160,8 +170,8 @@ def handle_media_command(text, chat_id):
                 "parse_mode": "HTML"}
 
     if cmd == "/video":
-        if _valid_https(arg):
-            url, title = arg, "BioMedScholar AI"
+        if _valid_https(arg) or (arg and not _topic(arg) and not _is_biomedical(arg)):
+            return _biomedical_only(chat_id, arg)
         elif os.getenv("BOT_VIDEO_URL"):
             key = _topic(arg) or next(_rotate)
             title, url = TOPICS[key][0], os.environ["BOT_VIDEO_URL"]
@@ -184,12 +194,12 @@ def handle_media_command(text, chat_id):
                             "parse_mode": "HTML"}
             url = VIDEO_DNA if key == "dna" else VIDEO_LAB
         return {"method": "sendVideo", "chat_id": chat_id, "video": url,
-                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Try /search diabetes",
+                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Search PubMed + clinical trials: /search diabetes",
                 "parse_mode": "HTML", "supports_streaming": True}
     return None
 
 
 MEDIA_HELP = (
-    "/image - Google biomedical image (diabetes/cancer/heart/brain/dna/lab)\n"
-    "/video - Google biomedical video with audio"
+    "/image - Biomedical image only (diabetes/cancer/heart/brain/dna/lab)\n"
+    "/video - Biomedical video with audio only"
 )
