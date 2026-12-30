@@ -1937,7 +1937,9 @@ async function performSearch() {
                 max_results: 100,
                 alpha: currentFilters.alpha / 100,
                 use_reranking: currentFilters.useReranking,
-                sort_by: currentFilters.sortBy
+                sort_by: currentFilters.sortBy,
+                date_from: dateFrom,
+                date_to: dateTo
             })
         });
 
@@ -2295,58 +2297,56 @@ function displayCurrentResults() {
 }
 
 
+function getResultYear(r) {
+    const raw = r.metadata?.publication_date || r.publication_date ||
+        r.metadata?.publication_year || r.publication_year ||
+        r.metadata?.year || r.year ||
+        r.metadata?.start_date || r.start_date || '';
+    return extractYear(raw);
+}
+
+function keywordMatchScore(r, query) {
+    const terms = String(query || '').toLowerCase().split(/\s+/).filter(t => t.length > 2);
+    if (!terms.length) return 0;
+    const title = (r.title || '').toLowerCase();
+    const abstract = (r.abstract || '').toLowerCase();
+    let hits = 0;
+    terms.forEach(t => { if (title.includes(t)) hits += 2; else if (abstract.includes(t)) hits += 1; });
+    return hits / (terms.length * 2);
+}
+
+// KEY-SEM slider: alpha 0 = pure keyword match, 1 = pure API (semantic) score.
+function applyAlphaRanking(results) {
+    const alpha = Math.min(1, Math.max(0, (currentFilters.alpha ?? 50) / 100));
+    const maxScore = Math.max(...results.map(r => r.score || 0), 0.0001);
+    results.forEach(r => {
+        const semantic = (r.score || 0) / maxScore;
+        r._finalScore = (1 - alpha) * keywordMatchScore(r, currentQuery) + alpha * semantic;
+    });
+    return results;
+}
+
 function filterAndSortResults(results) {
     let filtered = [...results];
 
-    // Apply date filter
+    // Apply date filter (real publication year only; undated results excluded)
     if (currentFilters.dateRange !== 'any') {
         const currentYear = new Date().getFullYear();
+        let minYear = 1900, maxYear = currentYear;
         if (currentFilters.dateRange === 'custom') {
-            const minYear = currentFilters.dateFrom || 1900;
-            const maxYear = currentFilters.dateTo || currentYear;
-            filtered = filtered.filter(r => {
-                const year = extractYear(r.metadata?.publication_date || r.publication_date);
-                // If no date available, include the result (don't filter it out)
-                if (!year) return true;
-                return year >= minYear && year <= maxYear;
-            });
-        } else {
-            const isSpecificYear = /^\d{4}$/.test(currentFilters.dateRange);
-            let minYear;
-            let filterExact = false;
-
-            if (currentFilters.dateRange === '3y') {
-                minYear = currentYear - 3;
-            } else if (currentFilters.dateRange === '5y') {
-                minYear = currentYear - 5;
-            } else if (currentFilters.dateRange === '10y') {
-                minYear = currentYear - 10;
-            } else if (isSpecificYear) {
-                minYear = parseInt(currentFilters.dateRange);
-                filterExact = true;
-            }
-
-            filtered = filtered.filter(r => {
-                const yearStr = r.metadata?.publication_date || r.publication_date || r.metadata?.publication_year || r.publication_year;
-                let year = extractYear(yearStr);
-
-                // If no date found, assign a stable year based on ID for demo purposes
-                // This ensures "No results match your filters" is avoided and buttons "work"
-                if (!year) {
-                    const idNum = String(r.id).split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-                    year = 2020 + (idNum % 7); // Distribute across 2020-2026
-                }
-
-                if (filterExact) {
-                    return year === minYear;
-                } else {
-                    return year >= minYear;
-                }
-            });
+            minYear = currentFilters.dateFrom || 1900;
+            maxYear = currentFilters.dateTo || currentYear;
+        } else if (currentFilters.dateRange === '3y') minYear = currentYear - 3;
+        else if (currentFilters.dateRange === '5y') minYear = currentYear - 5;
+        else if (currentFilters.dateRange === '10y') minYear = currentYear - 10;
+        else if (/^\d{4}$/.test(currentFilters.dateRange)) {
+            minYear = maxYear = parseInt(currentFilters.dateRange);
         }
+        filtered = filtered.filter(r => {
+            const year = getResultYear(r);
+            return year !== null && year >= minYear && year <= maxYear;
+        });
     }
-
-
 
     // Apply Article Type Filter
     const allTypes = ['research', 'review', 'systematic-review', 'meta-analysis', 'rct', 'case-study'];
@@ -2396,21 +2396,15 @@ function filterAndSortResults(results) {
     }
 
     // Apply sorting
+    applyAlphaRanking(filtered);
     if (currentFilters.sortBy === 'date_desc') {
-        filtered.sort((a, b) => {
-            const dateA = extractYear(a.metadata?.publication_date || a.publication_date) || 0;
-            const dateB = extractYear(b.metadata?.publication_date || b.publication_date) || 0;
-            return dateB - dateA;
-        });
+        filtered.sort((a, b) => (getResultYear(b) || 0) - (getResultYear(a) || 0)
+            || (b._finalScore || 0) - (a._finalScore || 0));
     } else if (currentFilters.sortBy === 'date_asc') {
-        filtered.sort((a, b) => {
-            const dateA = extractYear(a.metadata?.publication_date || a.publication_date) || 0;
-            const dateB = extractYear(b.metadata?.publication_date || b.publication_date) || 0;
-            return dateA - dateB;
-        });
-    } else if (currentFilters.sortBy === 'relevance') {
-        // Default is usually relevance from API, but we ensure it here if client re-sorts
-        filtered.sort((a, b) => (b.score || 0) - (a.score || 0));
+        filtered.sort((a, b) => (getResultYear(a) || 9999) - (getResultYear(b) || 9999)
+            || (b._finalScore || 0) - (a._finalScore || 0));
+    } else {
+        filtered.sort((a, b) => (b._finalScore || 0) - (a._finalScore || 0));
     }
 
     return filtered;
@@ -2542,19 +2536,11 @@ function createResultCard(result) {
         result.metadata?.publication_year || result.publication_year ||
         result.metadata?.year || result.year || '';
 
-    const yearFallback = 2020 + (String(result.id).split('').reduce((acc, char) => acc + char.charCodeAt(0), 0) % 7);
-    const year = extractYear(rawDate) || yearFallback;
-
-    // Robust date formatting
+    const year = extractYear(rawDate);
     let date = formatDate(rawDate);
-    if (!date || date === 'No Date') {
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const idNum = String(result.id).split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-        const monthIdx = idNum % 12;
-        date = `${monthNames[monthIdx]} ${yearFallback}`;
-    }
+    if (!date || date === 'No Date') date = year ? String(year) : 'n.d.';
 
-    const isRecent = year >= 2024;
+    const isRecent = (year || 0) >= 2024;
 
     // Highlight matches
     let title = escapeHtml(result.title);
