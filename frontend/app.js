@@ -2108,7 +2108,7 @@ function clearAllQuickFilters() {
         highlightMatches: true,
         alpha: 50,
         language: 'any',
-        articleTypes: ['research', 'review', 'meta-analysis', 'case-study']
+        articleTypes: ['research', 'review', 'systematic-review', 'meta-analysis', 'rct', 'case-study']
     };
 
     // Reset slider
@@ -2242,8 +2242,10 @@ function displayCurrentResults() {
         return;
     }
 
-    // Pagination
+    // Pagination (clamp: a year filter can shrink 100 results to 20 while
+    // currentPage is still 10, which would slice an empty page)
     const totalPages = Math.ceil(results.length / resultsPerPage);
+    if (currentPage > totalPages) currentPage = totalPages;
     const startIdx = (currentPage - 1) * resultsPerPage;
     const endIdx = startIdx + resultsPerPage;
     const pageResults = results.slice(startIdx, endIdx);
@@ -2298,11 +2300,21 @@ function displayCurrentResults() {
 
 
 function getResultYear(r) {
-    const raw = r.metadata?.publication_date || r.publication_date ||
-        r.metadata?.publication_year || r.publication_year ||
-        r.metadata?.year || r.year ||
-        r.metadata?.start_date || r.start_date || '';
-    return extractYear(raw);
+    // Backend returns top-level `year` as a string (e.g. "2020") and has
+    // already filtered on it, so it is authoritative. Checking
+    // metadata.publication_date first hid 2020 results when that field was
+    // stale (e.g. 2026) or "N/A" (extractYear -> null -> filtered out).
+    const candidates = [
+        r.year, r.metadata?.year,
+        r.publication_year, r.metadata?.publication_year,
+        r.metadata?.publication_date, r.publication_date,
+        r.metadata?.start_date, r.start_date
+    ];
+    for (const c of candidates) {
+        const y = extractYear(c); // handles "2020", 2020, "2020-05-01"
+        if (y !== null) return y;
+    }
+    return null;
 }
 
 function keywordMatchScore(r, query) {
@@ -2531,12 +2543,14 @@ function createResultCard(result) {
     const isBookmarked = readingList.some(item => item.id === result.id);
     const resultDataB64 = btoa(unescape(encodeURIComponent(JSON.stringify(result))));
 
-    // Unified date extraction
-    const rawDate = result.metadata?.publication_date || result.publication_date ||
-        result.metadata?.publication_year || result.publication_year ||
-        result.metadata?.year || result.year || '';
+    // Unified date extraction: authoritative year first (backend string),
+    // full date only for display when it agrees with that year.
+    const year = getResultYear(result);
+    const fullDate = result.metadata?.publication_date || result.publication_date ||
+        result.metadata?.start_date || result.start_date || '';
+    const rawDate = (fullDate && extractYear(fullDate) === year)
+        ? fullDate : (year ? String(year) : '');
 
-    const year = extractYear(rawDate);
     let date = formatDate(rawDate);
     if (!date || date === 'No Date') date = year ? String(year) : 'n.d.';
 
