@@ -2332,7 +2332,7 @@ function filterAndSortResults(results) {
     // Apply date filter (real publication year only; undated results excluded)
     if (currentFilters.dateRange !== 'any') {
         const currentYear = new Date().getFullYear();
-        let minYear = 1900, maxYear = currentYear;
+        let minYear = 1900, maxYear = 9999; // ranges: no upper cap (future-dated items kept)
         if (currentFilters.dateRange === 'custom') {
             minYear = currentFilters.dateFrom || 1900;
             maxYear = currentFilters.dateTo || currentYear;
