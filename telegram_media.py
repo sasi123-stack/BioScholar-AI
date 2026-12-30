@@ -1,51 +1,52 @@
 """BioMedScholar AI image/video display for Maverick Telegram bot.
 
-Commands:
-    /image              -> rotating biomedical topic image
-    /image diabetes     -> topic-matched image (diabetes/cancer/heart/
-                           brain/dna/lab, synonyms understood)
-    /image https://...  -> that image
-    /video [topic|url]  -> biomedical video, caption names the topic
-
-Env overrides: BOT_IMAGE_URL / BOT_VIDEO_URL force a single default.
+Google integration: /image and /video search Google Images/Videos via
+Serper (POST https://google.serper.dev/images|videos, X-API-KEY header)
+when SERPER_API_KEY (or GOOGLE_SERPER_API_KEY / SERPER_KEY) is set.
+Queries are biomedical and prefer Wikimedia Commons / NIH / DNALC.
+Fallback: licensed catalog below (assets/media_catalog.json) when no
+key, API error, or no usable result. Env BOT_IMAGE_URL/BOT_VIDEO_URL
+force a single default and skip Google.
 """
 import html
 import itertools
+import json
 import os
+import urllib.request
 from urllib.parse import urlparse
 
-# topic -> (title, image_url, simple line)
+# topic -> (title, image_url, line, attribution, google_query)
 TOPICS = {
-    "diabetes": (
-        "Diabetes",
-        "https://g.foolcdn.com/editorial/images/509951/diabetes-glucose-meter.jpg",
+    "diabetes": ("Diabetes",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/3/39/Blood_Glucose_Testing_-_Kolkata_2011-07-25_3981.JPG/1280px-Blood_Glucose_Testing_-_Kolkata_2011-07-25_3981.JPG",
         "Blood glucose testing. Search: /search diabetes",
-    ),
-    "cancer": (
-        "Cancer Research",
-        "https://www.sciencealert.com/images/2025/10/CancerCellsSEMPurpleYellow-768x432.jpg",
+        "Biswarup Ganguly, CC BY 3.0, Wikimedia Commons",
+        "diabetes blood glucose testing biomedical"),
+    "cancer": ("Cancer Research",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/9/98/Clear_cell_renal_cell_carcinoma_high_mag_cropped.jpg/1280px-Clear_cell_renal_cell_carcinoma_high_mag_cropped.jpg",
         "Cancer cells under microscope. Search: /search cancer",
-    ),
-    "heart": (
-        "Heart / Cardiology",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Diagram_of_the_human_heart_%28cropped%29.svg/960px-Diagram_of_the_human_heart_%28cropped%29.svg.png",
+        "Nephron, CC BY-SA 3.0, Wikimedia Commons",
+        "cancer cells histopathology microscope biomedical"),
+    "heart": ("Heart / Cardiology",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Diagram_of_the_human_heart_%28cropped%29.svg/1280px-Diagram_of_the_human_heart_%28cropped%29.svg.png",
         "Human heart diagram. Search: /search hypertension",
-    ),
-    "brain": (
-        "Brain / Neuroscience",
+        "Wapcaplet, CC BY-SA 3.0, Wikimedia Commons",
+        "human heart diagram cardiology biomedical"),
+    "brain": ("Brain / Neuroscience",
         "https://upload.wikimedia.org/wikipedia/commons/thumb/0/04/Human_Brain_sketch_with_eyes_and_cerebrellum.svg/1280px-Human_Brain_sketch_with_eyes_and_cerebrellum.svg.png",
         "Human brain. Search: /search brain",
-    ),
-    "dna": (
-        "DNA / Genetics",
-        "https://www.icr.ac.uk/images/default-source/migrated/default-library/dna-strand-945-x-532px.jpg",
+        "Hankem, public domain, Wikimedia Commons",
+        "human brain neuroscience biomedical"),
+    "dna": ("DNA / Genetics",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/202206_DNA_earthcolor.svg/1280px-202206_DNA_earthcolor.svg.png",
         "DNA double helix. Search: /search GLP-1",
-    ),
-    "lab": (
-        "Lab Research",
-        "https://leukemiarf.org/wp-content/uploads/2018/05/fmf_DjbgN5o-1024x683.jpg",
+        "DBCLS, CC BY 4.0, Wikimedia Commons",
+        "DNA double helix genetics biomedical"),
+    "lab": ("Lab Research",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/f/ff/Researcher_looks_through_microscope_%281%29.jpg/1280px-Researcher_looks_through_microscope_%281%29.jpg",
         "Biomedical lab research, PubMed + clinical trials.",
-    ),
+        "Rhoda Baer, NCI/NIH, public domain",
+        "biomedical laboratory researcher microscope NIH"),
 }
 
 ALIASES = {
@@ -61,30 +62,24 @@ ALIASES = {
     "virus": "lab", "nipah": "lab",
 }
 
-# Verified biomedical mp4s WITH AUDIO NARRATION (ffprobe-checked 30 Dec 2026:
-# h264 640x360 + AAC stereo 44.1 kHz, non-silent volumedetect, <20 MB
-# Telegram URL limit, Accept-Ranges: bytes for streaming).
-# VIDEO_DNA: CSHL DNA Learning Center "DNA replication animation, 3D
-# animation with basic narration" (ID 15509), 65 s, 8.2 MB.
-# https://dnalc.cshl.edu/view/15509-DNA-replication-animation-3D-animation-with-basic-narration.html
+# CSHL DNA Learning Center narrated MP4s, audio verified 30 Dec 2026.
 VIDEO_DNA = "https://content.dnalc.org/content/c15/15509/replication_basic.mp4"
-# VIDEO_LAB: CSHL DNA Learning Center "Sanger method of DNA sequencing,
-# 3D animation with narration" (ID 15479), 51 s, 6.2 MB -- lab technique.
 VIDEO_LAB = "https://content.dnalc.org/content/c15/15479/29_sanger_sequencing.mp4"
 
 _rotate = itertools.cycle(TOPICS)
+_cache = {}
 
 
-def _valid_https(url: str) -> bool:
-    p = urlparse(url)
+def _valid_https(url):
+    p = urlparse(url or "")
     return p.scheme == "https" and bool(p.netloc)
 
 
-def _topic(arg: str) -> str | None:
-    whole = arg.strip().lower()
+def _topic(arg):
+    whole = (arg or "").strip().lower()
     if whole in ALIASES:
         return ALIASES[whole]
-    for word in arg.lower().replace("-", " ").split():
+    for word in whole.replace("-", " ").split():
         if word in TOPICS:
             return word
         if word in ALIASES:
@@ -92,7 +87,49 @@ def _topic(arg: str) -> str | None:
     return None
 
 
-def handle_media_command(text: str, chat_id) -> dict | None:
+def _serper(kind, query):
+    """Google Images/Videos via Serper; None on no key/error."""
+    key = (os.getenv("SERPER_API_KEY") or os.getenv("GOOGLE_SERPER_API_KEY")
+           or os.getenv("SERPER_KEY"))
+    if not key:
+        return None
+    cache_key = (kind, query)
+    if cache_key in _cache:
+        return _cache[cache_key]
+    try:
+        req = urllib.request.Request(
+            f"https://google.serper.dev/{kind}",
+            data=json.dumps({"q": query, "num": 10}).encode(),
+            headers={"X-API-KEY": key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.load(r)
+    except Exception:
+        return None
+    _cache[cache_key] = data
+    return data
+
+
+def _google_image(query):
+    data = _serper("images", query + " site:commons.wikimedia.org OR site:nih.gov")
+    for item in (data or {}).get("images", []):
+        url = item.get("imageUrl") or item.get("thumbnailUrl")
+        if _valid_https(url) and urlparse(url).path.lower().endswith(
+                (".jpg", ".jpeg", ".png", ".webp")):
+            return url, item.get("title") or "Google Images", item.get("source") or ""
+    return None
+
+
+def _google_video(query):
+    data = _serper("videos", query + " biomedical animation narration")
+    for item in (data or {}).get("videos", []):
+        link = item.get("link") or ""
+        if _valid_https(link):
+            thumb = item.get("imageUrl") or item.get("thumbnailUrl") or ""
+            return link, item.get("title") or "Google Videos", thumb
+    return None
+
+
+def handle_media_command(text, chat_id):
     parts = (text or "").strip().split(maxsplit=1)
     if not parts:
         return None
@@ -102,38 +139,57 @@ def handle_media_command(text: str, chat_id) -> dict | None:
     if cmd == "/image":
         if _valid_https(arg):
             url, title, line = arg, "BioMedScholar AI", "Medical image ✅"
+        elif os.getenv("BOT_IMAGE_URL"):
+            key = _topic(arg) or next(_rotate)
+            title, _, line, _, _ = TOPICS[key]
+            url = os.environ["BOT_IMAGE_URL"]
         else:
             key = _topic(arg) or next(_rotate)
-            title, url, line = TOPICS[key]
-            url = os.getenv("BOT_IMAGE_URL", url)
-        return {
-            "method": "sendPhoto",
-            "chat_id": chat_id,
-            "photo": url,
-            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\n{html.escape(line)}",
-            "parse_mode": "HTML",
-        }
+            title, url, line, credit, query = TOPICS[key]
+            if arg and not _topic(arg):
+                query = arg + " biomedical"
+                title = arg.title()
+            found = _google_image(query)
+            if found:
+                url, gtitle, source = found
+                line = f"Google Images: {gtitle}" + (f" ({source})" if source else "")
+            else:
+                line = f"{line}\nCredit: {credit}"
+        return {"method": "sendPhoto", "chat_id": chat_id, "photo": url,
+                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\n{html.escape(line)}",
+                "parse_mode": "HTML"}
 
     if cmd == "/video":
         if _valid_https(arg):
             url, title = arg, "BioMedScholar AI"
+        elif os.getenv("BOT_VIDEO_URL"):
+            key = _topic(arg) or next(_rotate)
+            title, url = TOPICS[key][0], os.environ["BOT_VIDEO_URL"]
         else:
             key = _topic(arg) or next(_rotate)
             title = TOPICS[key][0]
+            query = TOPICS[key][4] if not (arg and not _topic(arg)) else arg + " biomedical"
+            if arg and not _topic(arg):
+                title = arg.title()
+            found = _google_video(query)
+            if found:
+                link, gtitle, thumb = found
+                if urlparse(link).path.lower().endswith(".mp4"):
+                    return {"method": "sendVideo", "chat_id": chat_id, "video": link,
+                            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nGoogle Videos: {html.escape(gtitle)} 🔊",
+                            "parse_mode": "HTML", "supports_streaming": True}
+                if _valid_https(thumb):
+                    return {"method": "sendPhoto", "chat_id": chat_id, "photo": thumb,
+                            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nGoogle Videos: {html.escape(gtitle)}\nWatch: {html.escape(link)}",
+                            "parse_mode": "HTML"}
             url = VIDEO_DNA if key == "dna" else VIDEO_LAB
-            url = os.getenv("BOT_VIDEO_URL", url)
-        return {
-            "method": "sendVideo",
-            "chat_id": chat_id,
-            "video": url,
-            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Try /search diabetes",
-            "parse_mode": "HTML",
-            "supports_streaming": True,
-        }
+        return {"method": "sendVideo", "chat_id": chat_id, "video": url,
+                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Try /search diabetes",
+                "parse_mode": "HTML", "supports_streaming": True}
     return None
 
 
 MEDIA_HELP = (
-    "/image - Biomedical image (diabetes/cancer/heart/brain/dna/lab)\n"
-    "/video - Biomedical video"
+    "/image - Google biomedical image (diabetes/cancer/heart/brain/dna/lab)\n"
+    "/video - Google biomedical video with audio"
 )
