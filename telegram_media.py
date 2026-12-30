@@ -61,9 +61,14 @@ ALIASES = {
     "virus": "lab", "nipah": "lab",
 }
 
-# Free stable biomedical mp4s (HEAD-checked 200, <20 MB Telegram URL limit)
-VIDEO_DNA = "https://content.pexels.com/aigc-bundle/videos/dc060c8c-2764-49f2-97f0-b9e5d17d63b8.mp4"
-VIDEO_LAB = "https://videos.pexels.com/video-files/6818045/6818045-hd_1920_1080_25fps.mp4"
+# Verified biomedical mp4s (HEAD-checked 200, <20 MB Telegram URL limit).
+# VIDEO_DNA: NHGRI/genome.gov ENCODE animation depicting DNA "switches"
+# in human/mouse genomes (credit: Ernesto Del Aguila III, NHGRI) --
+# https://www.genome.gov/news/news-release/NHGRI-funded-project-creates-encyclopedia-detailing-inner-workings-of-human-and-mouse-genomes
+# Replaces a Pexels AIGC clip that showed unrelated content (woman/headphones).
+VIDEO_DNA = "https://www.genome.gov/sites/default/files/media/videos/2020-07/neon_encode3.mp4"
+# VIDEO_LAB: microscope-only footage (Kindel Media / Pexels 8326170).
+VIDEO_LAB = "https://videos.pexels.com/video-files/8326170/8326170-hd_1280_720_30fps.mp4"
 
 _rotate = itertools.cycle(TOPICS)
 
