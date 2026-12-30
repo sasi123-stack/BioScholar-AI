@@ -3287,6 +3287,39 @@ function normalizeScore(score) {
  * Robust markdown parser for Maverick responses
  * Features Grok AI frontend capabilities: Code Blocks with syntax coloring, Copy Buttons, Headers, Lists, formatting
  */
+// Strip a full HTML document the model sometimes returns despite being
+// asked for inline formatting: DOCTYPE/html/head/style/script scaffolding
+// must never show as visible text in the AI Insight / chat panel.
+function stripHtmlDocument(text) {
+    let s = String(text || '');
+    // Whole document entity-escaped (&lt;!DOCTYPE html&gt;...): decode once.
+    if (/&lt;\s*(!doctype|html\b)/i.test(s)) {
+        s = s.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+             .replace(/&quot;/gi, '"').replace(/&#0?39;/g, "'")
+             .replace(/&amp;/gi, '&');
+    }
+    s = s.replace(/<!--[\s\S]*?-->/g, '');
+    s = s.replace(/<!DOCTYPE[^>]*>/gi, '');
+    // Drop head/style/script/etc. WITH their contents (CSS/JS is not prose).
+    s = s.replace(/<(script|style|head|title|noscript|iframe|object|form|button|select|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    s = s.replace(/<(script|style)\b[^>]*>[\s\S]*$/i, ''); // unclosed tail
+    s = s.replace(/<(meta|link|base|input|img|source)\b[^>]*\/?>/gi, '');
+    // Unwrap document/section containers, keep their inner content.
+    s = s.replace(/<\/?(html|body|main|article|section|header|footer|nav|aside)\b[^>]*>/gi, '');
+    // Safe http(s) anchors -> markdown links (rendered later, href checked).
+    s = s.replace(/<a\b[^>]*href\s*=\s*["'](https?:\/\/[^"'\s]+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi,
+        (m, url, label) => `[${label.replace(/<[^>]+>/g, '').trim() || url}](${url})`);
+    // Drop any remaining non-whitelisted tags (unwrap), e.g. <mark> kept,
+    // <custom>/<embed> removed instead of showing escaped. Math like
+    // "HbA1c <7%" is untouched: a tag must start with a letter.
+    const keep = new Set(['h1','h2','h3','h4','h5','h6','p','br','hr','ul','ol','li',
+        'sup','sub','table','thead','tbody','tr','th','td','b','strong','i','em','u',
+        'span','div','mark','small','code','pre','blockquote','figure','figcaption']);
+    s = s.replace(/<\/?([a-zA-Z][\w-]*)(\s[^>]*)?\/?>/g,
+        (m, tag) => keep.has(tag.toLowerCase()) ? m : '');
+    return s.trim();
+}
+
 function formatMaverickResponse(text) {
     if (!text) return "";
 
@@ -3320,7 +3353,7 @@ function formatMaverickResponse(text) {
                 <pre><code class="language-${lang}">${escapedCode}</code></pre>
             </div>
         `);
-        return `___CODE_BLOCK_${index}___`;
+        return `\uE000CODEBLOCK${index}\uE001`;
     });
 
     // 2. EXTRACT INLINE CODE
@@ -3329,14 +3362,20 @@ function formatMaverickResponse(text) {
         const index = inlineCodes.length;
         const escapedCode = code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         inlineCodes.push(`<code class="grok-inline-code">${escapedCode}</code>`);
-        return `___INLINE_CODE_${index}___`;
+        return `\uE000INLINECODE${index}\uE001`;
     });
+
+    // 2b. Strip HTML-document scaffolding (DOCTYPE/head/style/script...)
+    // so it never renders as visible text; code blocks already protected.
+    html = stripHtmlDocument(html);
+    html = html.replace(/^💠\s*/, '');
 
     // 3. Escape general HTML (except natively whitelisted tags if backend sent them)
     html = html.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const safeTags = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'sup', 'sub', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'b', 'strong', 'i', 'em', 'u', 'span', 'div'];
+    const safeTags = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'sup', 'sub', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'b', 'strong', 'i', 'em', 'u', 'span', 'div', 'mark', 'small', 'code', 'pre', 'blockquote', 'figure', 'figcaption'];
     safeTags.forEach(tag => {
-        html = html.replace(new RegExp(`&lt;${tag}(&gt;|\\s+.*?&gt;)`, 'gi'), (match, p1) => `<${tag}${p1.substring(0, p1.length - 4)}>`);
+        // Restore the tag only — never its attributes (onclick/style/etc.).
+        html = html.replace(new RegExp(`&lt;${tag}(?:&gt;|\\s[^]*?&gt;)`, 'gi'), `<${tag}>`);
         html = html.replace(new RegExp(`&lt;\\/${tag}&gt;`, 'gi'), `</${tag}>`);
     });
 
@@ -3360,9 +3399,14 @@ function formatMaverickResponse(text) {
         return `${space}<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer" class="maverick-link">🔗 ${cleanUrl}</a>`;
     });
 
+    // Protect anchors just built so PMID/DOI linkify cannot nest inside hrefs
+    const anchors = [];
+    html = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, (m) => `\uE000ANCHOR${anchors.push(m) - 1}\uE001`);
+
     // Scientific specifics
     html = html.replace(/pmid[:\s\/]+(\d+)/gi, '<a href="https://pubmed.ncbi.nlm.nih.gov/$1/" target="_blank" rel="noopener noreferrer" class="maverick-link">📚 PubMed $1</a>');
     html = html.replace(/(?:doi[:\s\/]+)?(10\.\S+\/\S+)/gi, '<a href="https://doi.org/$1" target="_blank" rel="noopener noreferrer" class="maverick-link">📄 DOI: $1</a>');
+    anchors.forEach((a, i) => { html = html.replace(`\uE000ANCHOR${i}\uE001`, a); });
     html = html.replace(/\[(\d+)\]/g, '<span class="maverick-cite">[$1]</span>');
     html = html.replace(/\$+\s*\\boxed\{([\s\S]*?)\}\s*\$+/g, '<span class="maverick-boxed">$1</span>');
     html = html.replace(/\\boxed\{([\s\S]*?)\}/g, '<span class="maverick-boxed">$1</span>');
@@ -3384,11 +3428,11 @@ function formatMaverickResponse(text) {
 
     // 9. RE-INJECT PROTECTED BLOCKS
     inlineCodes.forEach((code, index) => {
-        html = html.replace(`___INLINE_CODE_${index}___`, code);
+        html = html.replace(`\uE000INLINECODE${index}\uE001`, code);
     });
 
     codeBlocks.forEach((block, index) => {
-        html = html.replace(`___CODE_BLOCK_${index}___`, block);
+        html = html.replace(`\uE000CODEBLOCK${index}\uE001`, block);
     });
 
     // Cleanup double breaks or empty paragraphs around blocks
