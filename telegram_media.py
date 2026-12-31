@@ -39,12 +39,12 @@ TOPICS = {
         "human brain neuroscience biomedical"),
     "dna": ("DNA / Genetics",
         "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/202206_DNA_earthcolor.svg/1280px-202206_DNA_earthcolor.svg.png",
-        "DNA double helix. Search: /search GLP-1",
+        "DNA double helix. Search: /search dna",
         "DBCLS, CC BY 4.0, Wikimedia Commons",
         "DNA double helix genetics biomedical"),
     "lab": ("Lab Research",
         "https://upload.wikimedia.org/wikipedia/commons/thumb/f/ff/Researcher_looks_through_microscope_%281%29.jpg/1280px-Researcher_looks_through_microscope_%281%29.jpg",
-        "Biomedical lab research, PubMed + clinical trials.",
+        "Biomedical lab research. Search: /search clinical trials",
         "Rhoda Baer, NCI/NIH, public domain",
         "biomedical laboratory researcher microscope NIH"),
 }
@@ -60,6 +60,15 @@ ALIASES = {
     "research": "lab", "laboratory": "lab", "clinical": "lab",
     "trial": "lab", "trials": "lab", "pubmed": "lab", "microscope": "lab",
     "virus": "lab", "nipah": "lab",
+}
+
+SEARCH_TERMS = {
+    "diabetes": "diabetes",
+    "cancer": "cancer",
+    "heart": "hypertension",
+    "brain": "brain",
+    "dna": "dna",
+    "lab": "clinical trials",
 }
 
 # CSHL DNA Learning Center narrated MP4s, audio verified 30 Dec 2026.
@@ -175,18 +184,21 @@ def handle_media_command(text, chat_id):
         elif os.getenv("BOT_VIDEO_URL"):
             key = _topic(arg) or next(_rotate)
             title, url = TOPICS[key][0], os.environ["BOT_VIDEO_URL"]
+            search_term = SEARCH_TERMS[key]
         else:
             key = _topic(arg) or next(_rotate)
             title = TOPICS[key][0]
+            search_term = SEARCH_TERMS[key]
             query = TOPICS[key][4] if not (arg and not _topic(arg)) else arg + " biomedical"
             if arg and not _topic(arg):
                 title = arg.title()
+                search_term = arg
             found = _google_video(query)
             if found:
                 link, gtitle, thumb = found
                 if urlparse(link).path.lower().endswith(".mp4"):
                     return {"method": "sendVideo", "chat_id": chat_id, "video": link,
-                            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nGoogle Videos: {html.escape(gtitle)} 🔊",
+                            "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nGoogle Videos: {html.escape(gtitle)} 🔊\nSearch PubMed + clinical trials: /search {html.escape(search_term)}",
                             "parse_mode": "HTML", "supports_streaming": True}
                 if _valid_https(thumb):
                     return {"method": "sendPhoto", "chat_id": chat_id, "photo": thumb,
@@ -194,7 +206,7 @@ def handle_media_command(text, chat_id):
                             "parse_mode": "HTML"}
             url = VIDEO_DNA if key == "dna" else VIDEO_LAB
         return {"method": "sendVideo", "chat_id": chat_id, "video": url,
-                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊 Search PubMed + clinical trials: /search diabetes",
+                "caption": f"<b>BioMedScholar AI — {html.escape(title)}</b>\nBiomedical video with audio 🔊\nSearch PubMed + clinical trials: /search {html.escape(search_term)}",
                 "parse_mode": "HTML", "supports_streaming": True}
     return None
 

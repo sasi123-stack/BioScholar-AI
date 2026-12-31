@@ -75,6 +75,19 @@ def clean_ai(text, limit=120):
     return "\n".join(out).strip() or "Sorry, no answer. Please try again."
 
 
+def plain_text(text):
+    """Strip stored HTML/Markdown so /history never shows raw tags."""
+    s = html.unescape(str(text or ""))
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</p\s*>", "\n\n", s, flags=re.I)
+    s = re.sub(r"<li\b[^>]*>", "• ", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", s)
+    s = s.replace("**", "").replace("__", "").replace("`", "")
+    s = re.sub(r"(?m)^#{1,6}\s*", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def bold_reply(title, body=""):
     text = f"<b>{esc(title)}</b>"
     if body:
@@ -295,7 +308,7 @@ async def handle_command(text, chat_id, ctx):
         conn.close()
         if not rows:
             return bold_reply("History", "No history yet. Send a message or use /search.")
-        lines = [f"{role}: {str(content)[:160]}" for role, content in reversed(rows)]
+        lines = [f"{role}: {plain_text(content)[:160]}" for role, content in reversed(rows)]
         return bold_reply("Your recent history", "\n".join(lines))
     if cmd == "/remember":
         if not arg:

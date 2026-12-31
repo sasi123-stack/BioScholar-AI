@@ -6,6 +6,7 @@ Includes search, chat, and historical research capabilities.
 import socket
 import os
 import re
+import html
 import sys
 import sqlite3
 import time
@@ -196,6 +197,52 @@ def init_db():
     except Exception as e:
         print(f">>> [DB ERROR] {e}", flush=True)
         return False
+
+def plain_telegram_text(text: str) -> str:
+    """Plain text for stored Telegram history: no HTML or Markdown markers."""
+    s = html.unescape(str(text or ""))
+    s = re.sub(r"<(script|style|head|title)\b[^>]*>.*?</\1\s*>", "", s, flags=re.I | re.S)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</p\s*>", "\n\n", s, flags=re.I)
+    s = re.sub(r"<li\b[^>]*>", "• ", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", s)
+    s = s.replace("**", "").replace("__", "").replace("`", "")
+    s = re.sub(r"(?m)^#{1,6}\s*", "", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+def format_telegram_reply(text: str) -> str:
+    """Telegram HTML reply: real bold/italic, no literal Markdown markers."""
+    s = html.unescape(str(text or ""))
+    s = re.sub(r"<(script|style|head|title)\b[^>]*>.*?</\1\s*>", "", s, flags=re.I | re.S)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</p\s*>", "\n\n", s, flags=re.I)
+    s = re.sub(r"<li\b[^>]*>", "• ", s, flags=re.I)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", s)
+    # Drop Markdown table separator rows; make table rows readable.
+    lines = []
+    for raw in s.splitlines():
+        line = raw.strip()
+        if line and re.fullmatch(r"[|:\-\s]+", line) and "-" in line:
+            continue
+        if line.startswith("|") and line.endswith("|"):
+            line = " - ".join(c.strip() for c in line.strip("|").split("|") if c.strip())
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        lines.append(line)
+    s = "\n".join(lines)
+    s = html.escape(s)
+    # Restore a small safe set of Telegram HTML tags.
+    s = re.sub(r"&lt;(/?)(?:b|strong)&gt;", r"<\1b>", s, flags=re.I)
+    s = re.sub(r"&lt;(/?)(?:i|em)&gt;", r"<\1i>", s, flags=re.I)
+    s = re.sub(r"&lt;(/?)(u|code|pre)&gt;", r"<\1\2>", s, flags=re.I)
+    # Convert Markdown emphasis/code to Telegram HTML.
+    s = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"__([^_\n]+)__", r"<b>\1</b>", s)
+    s = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", s)
+    s = s.replace("**", "").replace("__", "")
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    return s[:3900] or "Sorry, no answer. Please try again."
 
 def save_message(user_id: int, role: str, content: str):
     try:
@@ -605,7 +652,7 @@ async def telegram_webhook(update: dict):
     media_payload = handle_media_command(text, chat_id)
     if media_payload:
         save_message(chat_id, "user", text)
-        save_message(chat_id, "assistant", media_payload.get("caption", media_payload["method"]))
+        save_message(chat_id, "assistant", plain_telegram_text(media_payload.get("caption", media_payload["method"])))
         return media_payload
     from telegram_commands import handle_command
     cmd_reply = await handle_command(text, chat_id, {"db_file": DB_FILE, "get_es_client": get_es_client, "search_pubmed": fallback_search_entrez, "search_trials": fallback_search_trials, "groq_key": GROQ_API_KEY, "model": MODEL_NAME})
@@ -628,10 +675,11 @@ async def telegram_webhook(update: dict):
                         reply = (r.json()["choices"][0]["message"].get("content") or reply)
             except Exception as e:
                 logger.error(f"Telegram webhook AI error: {type(e).__name__}: {e}")
+    reply = format_telegram_reply(reply)
     if not text.startswith("/clear"):
         save_message(chat_id, "user", text)
-        save_message(chat_id, "assistant", reply)
-    return {"method": "sendMessage", "chat_id": chat_id, "text": reply[:4000], "parse_mode": "HTML"}
+        save_message(chat_id, "assistant", plain_telegram_text(reply))
+    return {"method": "sendMessage", "chat_id": chat_id, "text": reply, "parse_mode": "HTML"}
 
 @app.get("/api/v1/health")
 async def health():
