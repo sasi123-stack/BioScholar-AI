@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description"
-        content="BioScholar AI - Intelligent biomedical research engine powered by OpenClaw RAG and Llama 4 Maverick. Search millions of PubMed articles and clinical trials with AI-augmented semantic search and precise Q&A.">
+        content="BioScholar AI - Intelligent biomedical research engine powered by OpenClaw RAG and GPT-OSS 120B. Search millions of PubMed articles and clinical trials with AI-augmented semantic search and precise Q&A.">
     <title>BioMedScholar AI | Evidence-Based Research Engine</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="chat_styles.css">
@@ -97,6 +97,30 @@
         .discussion-block { margin: 0 0 18px; text-align: left; }
         .discussion-block h3 { margin: 0 0 8px; }
         .discussion-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+        @media (max-width: 900px) {
+            /* Filters must stack above results on phones/tablets.
+               The desktop sidebar otherwise overlays the results column
+               and makes article titles / Details buttons unreachable. */
+            .articles-layout {
+                display: flex !important; flex-direction: column !important;
+                gap: 14px; width: 100%; max-width: 100%; min-width: 0;
+            }
+            .quick-filters {
+                position: static !important; inset: auto !important;
+                transform: none !important; width: 100% !important;
+                max-width: 100% !important; height: auto !important;
+                max-height: 46dvh; overflow-y: auto; flex: 0 0 auto;
+            }
+            .articles-main {
+                width: 100% !important; max-width: 100%; min-width: 0;
+                flex: 1 1 auto;
+            }
+            .show-sidebar-btn {
+                position: static !important; align-self: flex-start;
+                flex: 0 0 auto;
+            }
+            .article-modal-overlay, .modal { z-index: 10000 !important; }
+        }
         @media (max-width: 640px) {
             .article-modal-overlay, .modal { padding: 6px; }
             .modal-content, .modal-container, .article-modal {

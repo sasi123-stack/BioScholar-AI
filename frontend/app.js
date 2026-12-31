@@ -354,6 +354,7 @@ async function init() {
 
     try {
         initTheme();
+        initResponsiveSidebar();
         initEventListeners();
 
         // Initialize layout based on hash (supports ?prompt= deep-link)
@@ -3137,6 +3138,25 @@ function toggleReadingList(event) {
     if (headerMenu) headerMenu.classList.add('hidden');
 }
 
+
+/**
+ * On phones, start with filters collapsed so retrieved documents are
+ * immediately visible and clickable. The Show Filters button remains
+ * available; an explicit user choice to show filters is respected.
+ */
+function initResponsiveSidebar() {
+    const sidebar = document.getElementById('quick-filters');
+    const showBtn = document.getElementById('show-sidebar-btn');
+    if (!sidebar || !showBtn) return;
+
+    let savedPreference = null;
+    try { savedPreference = localStorage.getItem('sidebarHidden'); } catch (e) {}
+
+    const shouldHide = savedPreference === 'true' ||
+        (savedPreference === null && window.matchMedia('(max-width: 760px)').matches);
+    sidebar.classList.toggle('hidden', shouldHide);
+    showBtn.classList.toggle('hidden', !shouldHide);
+}
 
 /**
  * Toggles the visibility of the research filters sidebar.
