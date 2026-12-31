@@ -76,6 +76,40 @@
         }
         .abstract-subheading:first-child { margin-top: 0; }
         .abstract-list { margin: 0 0 12px; padding-left: 20px; line-height: 1.7; font-size: 15px; }
+
+        /* Remaining bugs: mobile overflow / modal / chat / discussion */
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body { max-width: 100%; overflow-x: hidden; }
+        img, svg, video, canvas { max-width: 100%; }
+        pre, code { white-space: pre-wrap; word-break: break-word; }
+        .modal-content, .modal-container, .article-modal {
+            max-width: min(920px, calc(100vw - 24px)) !important;
+            max-height: calc(100dvh - 24px); overflow-y: auto;
+        }
+        .article-modal-overlay, .modal { padding: 12px; }
+        .modal-tabs { display: flex; overflow-x: auto; max-width: 100%; }
+        .modal-tab { flex: 0 0 auto; }
+        .article-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; }
+        .meta-value, .result-title, .reading-list-item-title { overflow-wrap: anywhere; }
+        .result-meta, .result-actions { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+        .reading-list-panel { width: min(380px, 100vw) !important; max-width: 100vw; }
+        .chat-input-area, .chat-input-wrapper { max-width: 100%; }
+        .discussion-block { margin: 0 0 18px; text-align: left; }
+        .discussion-block h3 { margin: 0 0 8px; }
+        .discussion-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+        @media (max-width: 640px) {
+            .article-modal-overlay, .modal { padding: 6px; }
+            .modal-content, .modal-container, .article-modal {
+                max-width: calc(100vw - 12px) !important; width: 100% !important;
+            }
+            .article-meta-grid { grid-template-columns: 1fr; }
+            .header-search, .search-input-wrapper { min-width: 0; flex: 1 1 auto; }
+            #header-search-input { min-width: 0; width: 100%; font-size: 16px; }
+            .chat-input-wrapper { gap: 4px; }
+            .chat-input-wrapper > button { width: 36px; height: 36px; }
+            #chat-input { min-width: 0 !important; flex: 1 1 0; }
+            .result-card, .result-main { min-width: 0; max-width: 100%; }
+        }
     </style>
 </head>
 
@@ -1586,6 +1620,11 @@
                     </div>
                 </div>
 
+                <div id="modal-tab-discussion" class="modal-tab-content">
+                    <div id="modal-discussion-content">
+                        <p>Open an article to see its discussion and key points.</p>
+                    </div>
+                </div>
 
             </div>
 

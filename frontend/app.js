@@ -26,9 +26,10 @@ function ensureAuthorsArray(authors) {
                 clean = clean.substring(1, clean.length - 1);
             }
         }
-        if (clean.includes(',')) {
-            return clean.split(',').map(a => a.trim()).filter(a => a.length > 0);
+        if (clean.includes(';')) {
+            return clean.split(';').map(a => a.trim()).filter(a => a.length > 0);
         }
+        // No comma split: "Smith, John" is ONE author, not two.
         return clean.length > 0 ? [clean] : [];
     }
     return [String(authors)];
@@ -39,7 +40,107 @@ function ensureAuthorsArray(authors) {
  */
 function truncate(text, length) {
     if (!text) return '';
-    return text.length > length ? text.substring(0, length) + '...' : text;
+    const t = String(text).replace(/\s+/g, ' ').trim();
+    if (t.length <= length) return t;
+    const cut = t.substring(0, length);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > length * 0.6 ? cut.substring(0, sp) : cut).replace(/[.,;:]$/, '') + '…';
+}
+
+
+/* --- Remaining-bugs helpers (Discussion/date/authors/persistence) --- */
+function safeStoredJson(key, fallback) {
+    try {
+        const v = JSON.parse(localStorage.getItem(key) || 'null');
+        return (v === null || v === undefined) ? fallback : v;
+    } catch (e) { return fallback; }
+}
+function getResultAuthors(r) {
+    if (!r) return [];
+    const raw = (r.metadata && r.metadata.authors) || r.authors ||
+        (r.metadata && r.metadata.sponsor) || r.sponsor || [];
+    return ensureAuthorsArray(raw)
+        .map(a => String(a).trim())
+        .filter(a => a && !['n/a', 'unknown', 'none'].includes(a.toLowerCase()));
+}
+function getResultJournal(r) {
+    if (!r) return '';
+    const j = String((r.metadata && r.metadata.journal) || r.journal || '').trim();
+    return ['n/a', 'unknown', 'unknown journal', 'none'].includes(j.toLowerCase()) ? '' : j;
+}
+function normalizeSavedItem(item) {
+    if (!item || typeof item !== 'object') return null;
+    const m = item.metadata || {};
+    const authors = getResultAuthors(item);
+    const journal = getResultJournal(item);
+    return {
+        ...item, id: String(item.id),
+        year: item.year || m.publication_year || m.year || '',
+        authors: authors.length ? authors : (item.authors || []),
+        journal: journal || item.journal || '',
+        metadata: { ...m,
+            authors: (m.authors && ensureAuthorsArray(m.authors).length) ? m.authors : authors,
+            journal: journal || m.journal || '',
+            pmid: m.pmid || item.pmid || '', nct_id: m.nct_id || item.nct_id || '' }
+    };
+}
+function persistReadingList() {
+    try {
+        readingList = readingList.map(normalizeSavedItem).filter(Boolean);
+        persistReadingList();
+        return true;
+    } catch (e) {
+        // Quota: retry without abstracts (title/metadata/date still persist)
+        try {
+            const slim = readingList.map(i => ({ ...i, abstract: '' }));
+            localStorage.setItem('readingList', JSON.stringify(slim));
+            return true;
+        } catch (e2) { console.warn('Reading list persist failed', e2); return false; }
+    }
+}
+function extractDiscussionText(result) {
+    const text = String((result && (result.abstract || result.full_text)) || '').trim();
+    if (!text) return '';
+    const labels = 'Discussion|Conclusions?|Interpretation|Implications?|Summary';
+    const m = text.match(new RegExp('(?:^|\\n|\\s)(' + labels + ')\\s*[:\\-]\\s*([\\s\\S]+?)(?=\\n\\s*(?:Background|Methods?|Results?|Conclusions?|Discussion|Funding|Trial registration)\\s*[:\\-]|$)', 'i'));
+    if (m && m[2].trim().length > 30) return m[1] + ': ' + m[2].trim();
+    return '';
+}
+function renderDiscussionTab(result, externalUrl) {
+    const el = document.getElementById('modal-discussion-content');
+    if (!el || !result) return;
+    const disc = extractDiscussionText(result);
+    const abstract = String(result.abstract || '').trim();
+    const sentences = abstract.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/)
+        .filter(s => s.length > 40);
+    const keyPoints = sentences.slice(-3);
+    const authors = getResultAuthors(result);
+    const journal = getResultJournal(result);
+    const date = (typeof getResultDateDisplay === 'function') ? getResultDateDisplay(result, '') : '';
+    el.innerHTML = `
+        <div class="discussion-block">
+            <h3>Discussion</h3>
+            ${disc ? formatAbstractHtml(disc)
+                   : '<p>No separate discussion section is available in the retrieved record. Use the key points below and open the source for the full discussion.</p>'}
+        </div>
+        ${keyPoints.length ? `<div class="discussion-block"><h3>Key points from the abstract</h3>
+            <ul class="abstract-list">${keyPoints.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>` : ''}
+        <div class="discussion-block"><h3>Discuss this paper</h3>
+            <ul class="abstract-list">
+                <li>What is the main finding${journal ? ' reported in ' + escapeHtml(journal) : ''}${date ? ' (' + escapeHtml(date) + ')' : ''}?</li>
+                <li>Who was studied, and can the result apply to other patients?</li>
+                <li>What are the limitations, and what should be studied next?</li>
+            </ul>
+            ${authors.length ? `<p><strong>Authors:</strong> ${escapeHtml(authors.join(', '))}</p>` : ''}
+            <div class="discussion-actions">
+                <button class="modal-btn modal-btn-primary" data-discuss="1">Ask Maverick AI</button>
+                ${externalUrl ? `<a class="modal-btn" href="${externalUrl}" target="_blank" rel="noopener">Open source</a>` : ''}
+            </div>
+        </div>`;
+    const btn = el.querySelector('.discussion-actions button');
+    if (btn) btn.onclick = () => askMaverickAbout(
+        'Discuss this paper in simple words. Title: ' + result.title +
+        '. Abstract: ' + abstract.slice(0, 1200));
 }
 
 var isNgrok = window.location.hostname.includes('ngrok-free') || window.location.hostname.includes('ngrok.io');
@@ -102,8 +203,12 @@ var currentFilters = {
     articleTypes: ['research', 'review', 'systematic-review', 'meta-analysis', 'rct', 'case-study']
 };
 
-var searchHistory = JSON.parse(localStorage.getItem('searchHistory') || '[]');
-var readingList = JSON.parse(localStorage.getItem('readingList') || '[]');
+var searchHistory = safeStoredJson('searchHistory', []);
+if (!Array.isArray(searchHistory)) searchHistory = [];
+var readingList = safeStoredJson('readingList', []);
+if (!Array.isArray(readingList)) readingList = [];
+readingList = readingList.map(normalizeSavedItem).filter(Boolean)
+    .filter((item, i, arr) => arr.findIndex(x => x.id === item.id) === i);
 var currentResults = [];
 var currentQuery = '';
 var currentPage = 1;
@@ -116,7 +221,7 @@ var isGeminiEnabled = false;
 var geminiSession = null;
 
 // Auth State
-var currentUser = JSON.parse(localStorage.getItem('currentUser') || 'null');
+var currentUser = safeStoredJson('currentUser', null);
 
 // Notification State (declared in Advanced Notification System)
 
@@ -430,8 +535,8 @@ function openArticleModal(resultId, fallbackTitle = null) {
         }
     }
 
-    // Sanitize authors inline
-    let authors = result.metadata?.authors;
+    // Authors/journal may be top-level (live PubMed) or in metadata (ES)
+    let authors = getResultAuthors(result);
     if (typeof authors === 'string') {
         if (authors.trim().startsWith('[') && authors.trim().endsWith(']')) {
             try {
@@ -446,8 +551,9 @@ function openArticleModal(resultId, fallbackTitle = null) {
             authors = [authors];
         }
     }
-    if (!Array.isArray(authors)) authors = [];
     authors = authors.filter(a => a && typeof a === 'string');
+    const journalName = getResultJournal(result);
+    const dateDisplay = getResultDateDisplay(result, '');
 
     // Metadata...
     const metaHtml = `
@@ -472,7 +578,7 @@ function openArticleModal(resultId, fallbackTitle = null) {
                 </svg>
                 <span>Date</span>
             </div>
-            <span class="meta-value">${getResultDateDisplay(result)}</span>
+            <span class="meta-value">${dateDisplay}</span>
         </div>
         <div class="meta-item">
             <div class="meta-label">
@@ -484,7 +590,7 @@ function openArticleModal(resultId, fallbackTitle = null) {
                 </svg>
                 <span>Authors</span>
             </div>
-            <span class="meta-value">${authors.length > 0 ? authors.join(', ') : (result.source === 'pubmed' ? 'Multiple Authors' : 'Scientific Group')}</span>
+            <span class="meta-value">${escapeHtml(authors.length > 0 ? authors.join(', ') : (result.source === 'pubmed' ? 'Multiple Authors' : 'Scientific Group'))}</span>
         </div>
         <div class="meta-item">
             <div class="meta-label">
@@ -494,12 +600,18 @@ function openArticleModal(resultId, fallbackTitle = null) {
                 </svg>
                 <span>Journal</span>
             </div>
-            <span class="meta-value">${result.metadata?.journal && result.metadata.journal !== 'N/A' ? result.metadata.journal : 'Biomedical Source'}</span>
+            <span class="meta-value">${escapeHtml(journalName || (result.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov'))}</span>
         </div>
     `;
 
     const metaGrid = modal.querySelector('.article-meta-grid');
-    if (metaGrid) metaGrid.innerHTML = metaHtml;
+    if (metaGrid) {
+        metaGrid.innerHTML = metaHtml;
+        if (!dateDisplay) {
+            const items = metaGrid.querySelectorAll('.meta-item');
+            if (items[1]) items[1].style.display = 'none'; // Date item
+        }
+    }
 
     const externalUrl = getExternalUrl(result);
 
@@ -521,6 +633,7 @@ function openArticleModal(resultId, fallbackTitle = null) {
             fulltextPreview.innerHTML = formatAbstractHtml(result.abstract || result.full_text || 'No preview available.');
         }
 
+        renderDiscussionTab(result, externalUrl);
         const fulltextLink = document.getElementById('modal-fulltext-link');
         if (fulltextLink) {
             fulltextLink.href = externalUrl || '#';
@@ -1435,7 +1548,7 @@ function updateTrendsDashboard() {
         }
 
         // Journals
-        const journal = r.metadata?.journal || (r.source === 'pubmed' ? 'Unknown Journal' : 'ClinicalTrials.gov');
+        const journal = getResultJournal(r) || (r.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
         journalCounts[journal] = (journalCounts[journal] || 0) + 1;
 
         // Types
@@ -2446,7 +2559,7 @@ function getResultDate(r) {
     return '';
 }
 
-function getResultDateDisplay(r, fallback = 'No Date Found') {
+function getResultDateDisplay(r, fallback = '') {
     return formatDate(getResultDate(r)) || fallback;
 }
 
@@ -2575,7 +2688,7 @@ function filterAndSortResults(results) {
         filtered = filtered.filter(r => {
             const title = (r.title || '').toLowerCase();
             const abstract = (r.abstract || '').toLowerCase();
-            const authors = ensureAuthorsArray(r.metadata?.authors).join(' ').toLowerCase();
+            const authors = getResultAuthors(r).join(' ').toLowerCase();
             return title.includes(localFilterText) || abstract.includes(localFilterText) || authors.includes(localFilterText);
         });
     }
@@ -2715,19 +2828,19 @@ function createResultCard(result) {
     const sourceLabel = isGoogle ? 'Web Search' : (isPubMed ? 'PubMed' : 'Clinical Trial');
     const sourceClass = isGoogle ? 'google' : (isPubMed ? 'pubmed' : 'clinical-trial');
     const externalUrl = getExternalUrl(result);
-    const isBookmarked = readingList.some(item => item.id === result.id);
+    const isBookmarked = readingList.some(item => String(item.id) === String(result.id));
     const resultDataB64 = btoa(unescape(encodeURIComponent(JSON.stringify(result))));
 
     // Unified date extraction: authoritative year first (backend string),
     // full date only for display when it agrees with that year.
     const year = getResultYear(result);
-    const date = getResultDateDisplay(result, year ? String(year) : 'n.d.');
+    const date = getResultDateDisplay(result, year ? String(year) : '');
 
     const isRecent = (year || 0) >= 2024;
 
     // Highlight matches
     let title = escapeHtml(result.title);
-    let abstract = result.abstract ? truncate(result.abstract, 280) : '';
+    let abstract = result.abstract ? escapeHtml(truncate(result.abstract, 280)) : '';
 
     if (currentFilters.highlightMatches && currentQuery) {
         const terms = currentQuery.split(/\s+/).filter(t => t.length > 2);
@@ -2778,8 +2891,8 @@ function createResultCard(result) {
                 <div class="result-meta">
                     <span class="meta-source ${sourceClass}">${sourceLabel}</span>
                     <span class="meta-authors">${authorText}</span>
-                    <span class="meta-separator">•</span>
-                    <span class="meta-date">${date}</span>
+                    ${date ? `<span class="meta-separator">•</span>
+                    <span class="meta-date">${date}</span>` : ''}
                     <span class="meta-separator">•</span>
                     <span class="meta-type">${type}</span>
                     ${result.metadata?.nct_id ? `<span class="nct-badge" style="background: rgba(46, 125, 50, 0.1); color: #2e7d32; font-family: monospace; font-weight: 700; padding: 4px 8px; border-radius: 4px; margin-left: 4px; font-size: 11px; border: 1px dashed #2e7d32;">${result.metadata.nct_id}</span>` : ''}
@@ -2956,7 +3069,7 @@ function toggleBookmark(b64Data, button) {
         const jsonStr = decodeURIComponent(escape(atob(b64Data)));
         const result = JSON.parse(jsonStr);
 
-        const idx = readingList.findIndex(item => item.id === result.id);
+        const idx = readingList.findIndex(item => String(item.id) === String(result.id));
 
         if (idx >= 0) {
             readingList.splice(idx, 1);
@@ -2969,14 +3082,10 @@ function toggleBookmark(b64Data, button) {
             `;
             showToast('Removed from reading list', 'info');
         } else {
-            readingList.push({
-                id: result.id,
-                title: result.title,
-                source: result.source,
-                metadata: result.metadata,
-                abstract: result.abstract,
+            readingList.push(normalizeSavedItem({
+                ...result,
                 savedAt: new Date().toISOString()
-            });
+            }));
             button.classList.add('active');
             button.innerHTML = `
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2">
@@ -2995,7 +3104,7 @@ function toggleBookmark(b64Data, button) {
 
         }
 
-        localStorage.setItem('readingList', JSON.stringify(readingList));
+        persistReadingList();
         updateReadingListCount();
         renderReadingList();
     } catch (error) {
@@ -3079,9 +3188,9 @@ function renderReadingList() {
                                 <line x1="8" y1="2" x2="8" y2="6"/>
                                 <line x1="3" y1="10" x2="21" y2="10"/>
                             </svg>
-                            ${getResultDateDisplay(item, 'No Date')}
+                            ${getResultDateDisplay(item, '')}
                         </span>
-                        <span class="meta-separator">•</span>
+                        ${getResultDateDisplay(item, '') ? '<span class="meta-separator">•</span>' : ''}
                         <span class="meta-source-pill ${item.source === 'pubmed' ? 'source-pubmed' : 'source-clinical'}">
                             ${item.source === 'pubmed' ? 'PubMed' : 'Clinical Trial'}
                         </span>
@@ -3124,8 +3233,8 @@ function renderReadingList() {
 }
 
 function removeFromReadingList(id) {
-    readingList = readingList.filter(item => item.id !== id);
-    localStorage.setItem('readingList', JSON.stringify(readingList));
+    readingList = readingList.filter(item => String(item.id) !== String(id));
+    persistReadingList();
     updateReadingListCount();
     renderReadingList();
     showToast('Removed from reading list', 'info');
@@ -3153,9 +3262,9 @@ function exportReadingList(format) {
             ...readingList.map(item => [
                 `"${item.title.replace(/"/g, '""')}"`,
                 item.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
-                getResultDateDisplay(item, 'No Date'),
-                `"${ensureAuthorsArray(item.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
-                `"${(item.metadata?.journal && item.metadata.journal !== 'N/A' ? item.metadata.journal : 'Biomedical Source').replace(/"/g, '""')}"`,
+                getResultDateDisplay(item, ''),
+                `"${getResultAuthors(item).join('; ').replace(/"/g, '""')}"`,
+                `"${getResultJournal(item).replace(/"/g, '""')}"`,
                 getExternalUrl(item) || ''
             ].join(','))
         ].join('\n');
@@ -3257,24 +3366,24 @@ function updateCitationText() {
     if (!citationText || !currentCitationArticle) return;
 
     const article = currentCitationArticle;
-    let authors = ensureAuthorsArray(article.metadata?.authors);
+    let authors = getResultAuthors(article);
     if (authors.length === 0) authors = ['Multiple Authors'];
-    const year = getResultYear(article) || 'n.d.';
+    const year = getResultYear(article) || '';
     const title = article.title;
-    const journal = article.metadata?.journal || 'Unknown Journal';
+    const journal = getResultJournal(article) || (article.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
     const url = getExternalUrl(article);
 
     let citation = '';
 
     switch (currentCitationFormat) {
         case 'apa':
-            citation = `${formatAuthorsAPA(authors)} (${year}). ${title}. ${journal}. ${url ? `Retrieved from ${url}` : ''}`;
+            citation = `${formatAuthorsAPA(authors)}${year ? ` (${year})` : ''}. ${title}. ${journal}. ${url ? `Retrieved from ${url}` : ''}`;
             break;
         case 'mla':
-            citation = `${formatAuthorsMLA(authors)}. "${title}." ${journal}, ${year}. ${url ? `Web. ${url}` : ''}`;
+            citation = `${formatAuthorsMLA(authors)}. "${title}." ${journal}${year ? `, ${year}` : ''}. ${url ? `Web. ${url}` : ''}`;
             break;
         case 'chicago':
-            citation = `${formatAuthorsChicago(authors)}. "${title}." ${journal} (${year}). ${url || ''}`;
+            citation = `${formatAuthorsChicago(authors)}. "${title}." ${journal}${year ? ` (${year})` : ''}. ${url || ''}`;
             break;
         case 'bibtex':
             citation = generateBibtex(article);
@@ -3303,7 +3412,7 @@ function formatAuthorsChicago(authors) {
 
 function generateBibtex(article) {
     const id = (article.metadata?.pmid || article.metadata?.nct_id || 'article').toString().replace(/\W/g, '');
-    const authors = ensureAuthorsArray(article.metadata?.authors).join(' and ') || 'Unknown';
+    const authors = getResultAuthors(article).join(' and ') || 'Unknown';
     const year = getResultYear(article) || '';
     const title = article.title.replace(/[{}]/g, '');
     const journal = article.metadata?.journal || '';
@@ -3343,8 +3452,8 @@ function exportResults(format) {
                 `"${r.title.replace(/"/g, '""')}"`,
                 r.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
                 getResultDate(r) || 'N/A',
-                `"${ensureAuthorsArray(r.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
-                `"${(r.metadata?.journal || 'N/A').replace(/"/g, '""')}"`,
+                `"${getResultAuthors(r).join('; ').replace(/"/g, '""')}"`,
+                `"${getResultJournal(r).replace(/"/g, '""')}"`,
                 getExternalUrl(r) || ''
             ].join(','))
         ].join('\n');
@@ -4964,7 +5073,11 @@ function showError(message) {
 
 function truncate(text, length) {
     if (!text) return '';
-    return text.length > length ? text.substring(0, length) + '...' : text;
+    const t = String(text).replace(/\s+/g, ' ').trim();
+    if (t.length <= length) return t;
+    const cut = t.substring(0, length);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > length * 0.6 ? cut.substring(0, sp) : cut).replace(/[.,;:]$/, '') + '…';
 }
 
 function escapeHtml(text) {
@@ -5331,7 +5444,7 @@ function bulkSave() {
     });
 
     if (count > 0) {
-        localStorage.setItem('readingList', JSON.stringify(readingList));
+        persistReadingList();
         updateReadingListCount();
         renderReadingList();
         // Update result card buttons if they are visible
@@ -5367,7 +5480,7 @@ function saveAllResults() {
     });
 
     if (count > 0) {
-        localStorage.setItem('readingList', JSON.stringify(readingList));
+        persistReadingList();
         updateReadingListCount();
         renderReadingList();
         displayCurrentResults();
@@ -5396,8 +5509,8 @@ function bulkExport(format = 'csv') {
                 `"${item.title.replace(/"/g, '""')}"`,
                 item.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
                 getResultDate(item) || 'N/A',
-                `"${ensureAuthorsArray(item.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
-                `"${(item.metadata?.journal || 'N/A').replace(/"/g, '""')}"`,
+                `"${getResultAuthors(item).join('; ').replace(/"/g, '""')}"`,
+                `"${getResultJournal(item).replace(/"/g, '""')}"`,
                 getExternalUrl(item) || ''
             ].join(','))
         ].join('\n');
@@ -5621,10 +5734,10 @@ function updateCitationText() {
  * Generate APA format citation
  */
 function generateAPACitation(article) {
-    const authors = ensureAuthorsArray(article.metadata?.authors);
+    const authors = getResultAuthors(article);
     const year = getResultYear(article);
     const title = article.title || 'Untitled';
-    const journal = article.metadata?.journal || 'Unknown Journal';
+    const journal = getResultJournal(article) || (article.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
 
     let authorStr = 'Multiple Authors';
     if (authors.length > 0) {
@@ -5644,10 +5757,10 @@ function generateAPACitation(article) {
  * Generate MLA format citation
  */
 function generateMLACitation(article) {
-    const authors = ensureAuthorsArray(article.metadata?.authors);
+    const authors = getResultAuthors(article);
     const year = getResultYear(article);
     const title = article.title || 'Untitled';
-    const journal = article.metadata?.journal || 'Unknown Journal';
+    const journal = getResultJournal(article) || (article.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
 
     let authorStr = 'Multiple Authors';
     if (authors.length > 0) {
@@ -5667,10 +5780,10 @@ function generateMLACitation(article) {
  * Generate Chicago format citation
  */
 function generateChicagoCitation(article) {
-    const authors = ensureAuthorsArray(article.metadata?.authors);
+    const authors = getResultAuthors(article);
     const year = getResultYear(article);
     const title = article.title || 'Untitled';
-    const journal = article.metadata?.journal || 'Unknown Journal';
+    const journal = getResultJournal(article) || (article.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
 
     let authorStr = 'Multiple Authors';
     if (authors.length > 0) {
@@ -5690,10 +5803,10 @@ function generateChicagoCitation(article) {
  * Generate BibTeX format citation
  */
 function generateBibTeXCitation(article) {
-    const authors = ensureAuthorsArray(article.metadata?.authors);
+    const authors = getResultAuthors(article);
     const year = getResultYear(article);
     const title = article.title || 'Untitled';
-    const journal = article.metadata?.journal || 'Unknown Journal';
+    const journal = getResultJournal(article) || (article.source === 'pubmed' ? 'PubMed' : 'ClinicalTrials.gov');
     const pmid = article.metadata?.pmid || article.id || 'unknown';
 
     const authorStr = authors.length > 0 ? authors.join(' and ') : 'Unknown';
@@ -7521,9 +7634,11 @@ function closeWelcomeModal() {
     }
 }
 
-// Force show Beta Modal on every load (1.6.5 PREMIUM Showcase)
+// Show Beta Modal once; closeWelcomeModal persists hasSeenLive16.
 window.addEventListener('load', () => {
-    setTimeout(showWelcomeModal, 1500); // Trigger after slight delay for visual impact
+    let seen = false;
+    try { seen = localStorage.getItem('hasSeenLive16') === 'true'; } catch (e) {}
+    if (!seen) setTimeout(showWelcomeModal, 1500);
 });
 
 /**
