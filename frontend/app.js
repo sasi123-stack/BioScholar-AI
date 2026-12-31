@@ -87,7 +87,7 @@ function normalizeSavedItem(item) {
 function persistReadingList() {
     try {
         readingList = readingList.map(normalizeSavedItem).filter(Boolean);
-        persistReadingList();
+        localStorage.setItem('readingList', JSON.stringify(readingList));
         return true;
     } catch (e) {
         // Quota: retry without abstracts (title/metadata/date still persist)
@@ -620,6 +620,9 @@ function openArticleModal(resultId, fallbackTitle = null) {
     const overlay = document.querySelector('.article-modal-overlay');
     if (overlay) {
         overlay.classList.add('open');
+        overlay.scrollTop = 0;
+        const modalBox = overlay.querySelector('.article-modal');
+        if (modalBox) modalBox.scrollTop = 0;
         document.body.style.overflow = 'hidden';
 
         // Store current ID for reference
