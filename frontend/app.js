@@ -2071,7 +2071,18 @@ async function fetchMaverickInsight(query, force = false) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: _insightAbort.signal,
-            body: JSON.stringify({ question: query })
+            body: JSON.stringify({ question:
+                'Give a SHORT Research Insight about "' + query + '" in very simple English (maximum 150 words). ' +
+                'Use EXACTLY this Markdown format and nothing else:\n' +
+                '**Main idea:** one simple sentence.\n\n' +
+                '| Point | Simple meaning |\n|---|---|\n' +
+                '| **What it is** | short simple words |\n' +
+                '| **Why it matters** | short simple words |\n' +
+                '| **Key finding** | short simple words |\n\n' +
+                '*Takeaway:* one simple sentence.\n' +
+                'Rules: **bold** key words, *italic* only for the takeaway label, ' +
+                'keep the table separator row |---|---|, no HTML, no extra headings, no long paragraphs.'
+            })
         });
 
         const data = await response.json();
@@ -3389,7 +3400,7 @@ function formatMaverickResponse(text) {
     html = html.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
     html = html.replace(/__(.*?)__/g, "<strong>$1</strong>");
     html = html.replace(/\*([^\*]+)\*/g, "<em>$1</em>");
-    html = html.replace(/_([^_]+)_/g, "<em>$1</em>");
+    html = html.replace(/(?<![\w])_([^_\n]+)_(?![\w])/g, "<em>$1</em>");
 
     // 6. Links (Markdown and Auto-detect)
     html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="maverick-link">$1</a>');
@@ -3410,6 +3421,47 @@ function formatMaverickResponse(text) {
     html = html.replace(/\[(\d+)\]/g, '<span class="maverick-cite">[$1]</span>');
     html = html.replace(/\$+\s*\\boxed\{([\s\S]*?)\}\s*\$+/g, '<span class="maverick-boxed">$1</span>');
     html = html.replace(/\\boxed\{([\s\S]*?)\}/g, '<span class="maverick-boxed">$1</span>');
+
+
+    // 6b. Markdown tables -> real <table> (before lists/breaks mangle pipes).
+    // Inline bold/italic/links above already applied inside cells.
+    const mdTables = [];
+    const splitRow = (line) => {
+        let s = line.trim();
+        if (s.startsWith('|')) s = s.slice(1);
+        if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+        return s.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+    };
+    const isSepRow = (line) => /^\s*\|?[\s:|-]+\|?\s*$/.test(line) &&
+        splitRow(line).every(c => /^:?-{3,}:?$/.test(c));
+    {
+        const lines = html.split('\n');
+        const out = [];
+        for (let i = 0; i < lines.length; i++) {
+            if (lines[i].includes('|') && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+                const head = splitRow(lines[i]);
+                const aligns = splitRow(lines[i + 1]).map(c =>
+                    c.startsWith(':') && c.endsWith(':') ? 'center' :
+                    c.endsWith(':') ? 'right' : 'left');
+                const rows = [];
+                i += 2;
+                while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+                    rows.push(splitRow(lines[i])); i++;
+                }
+                i--; // outer loop re-increments
+                const cell = (tag, c, j) =>
+                    `<${tag} style="text-align:${aligns[j] || 'left'}">${c || ''}</${tag}>`;
+                const thead = '<thead><tr>' + head.map((c, j) => cell('th', c, j)).join('') + '</tr></thead>';
+                const tbody = '<tbody>' + rows.map(r =>
+                    '<tr>' + head.map((_, j) => cell('td', r[j], j)).join('') + '</tr>').join('') + '</tbody>';
+                mdTables.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+                out.push(`\uE000MDTABLE${mdTables.length - 1}\uE001`);
+            } else {
+                out.push(lines[i]);
+            }
+        }
+        html = out.join('\n');
+    }
 
     // 7. Lists
     html = html.replace(/^\s*[-*+]\s+(.*)$/gm, "<li>$1</li>");
@@ -3435,9 +3487,17 @@ function formatMaverickResponse(text) {
         html = html.replace(`\uE000CODEBLOCK${index}\uE001`, block);
     });
 
+    mdTables.forEach((table, index) => {
+        html = html.replace(`\uE000MDTABLE${index}\uE001`, table);
+    });
+
     // Cleanup double breaks or empty paragraphs around blocks
     html = html.replace(/<br><br><div class="grok-code-block">/g, '<div class="grok-code-block">');
     html = html.replace(/<\/div><br><br>/g, "</div><br>");
+    html = html.replace(/(<br>\s*)+(<div class="md-table-wrap">)/g, "$2");
+    html = html.replace(/(<\/table><\/div>)(<br>\s*)+/g, "$1");
+    html = html.replace(/(<br>\s*)+(<div class="md-table-wrap">)/g, "$2");
+    html = html.replace(/(<\/table><\/div>)(<br>\s*)+/g, "$1");
 
     return html;
 }
