@@ -84,6 +84,25 @@ function normalizeSavedItem(item) {
             pmid: m.pmid || item.pmid || '', nct_id: m.nct_id || item.nct_id || '' }
     };
 }
+function loadReadingListFromStorage() {
+    const stored = safeStoredJson('readingList', []);
+    if (!Array.isArray(stored)) return readingList;
+    const loaded = [];
+    stored.forEach(item => {
+        try {
+            const normalized = normalizeSavedItem(item);
+            if (normalized && normalized.title &&
+                !loaded.some(x => x.id === normalized.id)) {
+                loaded.push(normalized);
+            }
+        } catch (e) { console.warn('Skipping unreadable saved article', e); }
+    });
+    // Storage is the source of truth after reload. This also repairs
+    // the panel if an older cached script left in-memory state empty
+    // while the Saved button state survived in localStorage.
+    readingList = loaded;
+    return readingList;
+}
 function persistReadingList() {
     try {
         readingList = readingList.map(normalizeSavedItem).filter(Boolean);
@@ -367,7 +386,9 @@ async function init() {
         initKeyboardShortcuts();
         initDynamicScroll();
         initScrollReveal();
+        loadReadingListFromStorage();
         updateReadingListCount();
+        renderReadingList();
         updateLoginUI();
         updateNotificationUI();
         renderSuggestedQueries();
@@ -3133,6 +3154,7 @@ function toggleReadingList(event) {
         event.stopPropagation();
     }
     const panel = document.getElementById('reading-list-panel');
+    loadReadingListFromStorage();
     panel?.classList.toggle('open');
     renderReadingList();
 
@@ -3183,6 +3205,7 @@ function toggleSidebar() {
 function renderReadingList() {
     const container = document.getElementById('reading-list-items');
     if (!container) return;
+    loadReadingListFromStorage();
 
     if (readingList.length === 0) {
         container.innerHTML = `
