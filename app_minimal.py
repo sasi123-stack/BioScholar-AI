@@ -5,6 +5,7 @@ Includes search, chat, and historical research capabilities.
 
 import socket
 import os
+import re
 import sys
 import sqlite3
 import time
@@ -758,6 +759,49 @@ async def search(request: SearchRequest):
             "warning": f"Search unavailable: {str(e)}"
         }
 
+_AI_DOC_DROP = re.compile(
+    r"<(script|style|head|title|noscript|iframe|object|form|button|select|textarea)\b[^>]*>.*?</\1\s*>",
+    re.I | re.S)
+_AI_KEEP_TAGS = {
+    "h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "ul", "ol", "li",
+    "sup", "sub", "table", "thead", "tbody", "tr", "th", "td", "b", "strong",
+    "i", "em", "u", "span", "div", "mark", "small", "code", "pre",
+    "blockquote", "figure", "figcaption",
+}
+
+def sanitize_ai_answer(answer: str) -> str:
+    """Strip full-HTML-document scaffolding a model may return.
+
+    The insight/chat frontend renders inline <b>/<i>/<u> only; a returned
+    <!DOCTYPE html><html><head><style> document showed as visible raw text.
+    Drop doctype/head/style/script with contents, unwrap html/body, keep
+    whitelisted inline tags without attributes, drop other tags.
+    """
+    s = str(answer or "")
+    if re.search(r"&lt;\s*(!doctype|html\b)", s, re.I):
+        s = (s.replace("&lt;", "<").replace("&gt;", ">")
+              .replace("&quot;", '"').replace("&#39;", "'")
+              .replace("&amp;", "&"))
+    s = re.sub(r"<!--[\s\S]*?-->", "", s)
+    s = re.sub(r"<!DOCTYPE[^>]*>", "", s, flags=re.I)
+    s = _AI_DOC_DROP.sub("", s)
+    s = re.sub(r"<(script|style)\b[^>]*>[\s\S]*$", "", s, flags=re.I)
+    s = re.sub(r"<(meta|link|base|input|img|source)\b[^>]*/?>", "", s, flags=re.I)
+    s = re.sub(r"</?(html|body|main|article|section|header|footer|nav|aside)\b[^>]*>",
+               "", s, flags=re.I)
+    def _anchor(m):
+        label = re.sub(r"<[^>]+>", "", m.group(2)).strip() or m.group(1)
+        return f"[{label}]({m.group(1)})"
+    s = re.sub(r'''<a\b[^>]*href\s*=\s*["\'](https?://[^"\'\s]+)["\'][^>]*>([\s\S]*?)</a\s*>''',
+               _anchor, s, flags=re.I)
+    def _tag(m):
+        tag = m.group(2).lower()
+        if tag not in _AI_KEEP_TAGS:
+            return ""
+        return f"</{tag}>" if m.group(1) else f"<{tag}>"
+    s = re.sub(r"<(/?)([a-zA-Z][\w-]*)(\s[^>]*)?/?>", _tag, s)
+    return s.strip()
+
 @app.post("/api/v1/maverick/chat")
 async def maverick_chat(request: ChatRequest):
     """Chat with Maverick AI using GPT OSS 120B."""
@@ -774,7 +818,8 @@ async def maverick_chat(request: ChatRequest):
             "You are Maverick, the official BioMedScholar AI Research Engine. "
             "You are a high-performance, elite analytical assistant specialized in human medicine, oncology, and pharmacology. "
             "Respond as a world-class scientist. "
-            "FORMATTING: Use HTML tags — <b>bold</b> for primary medical terms, <i>italic</i> for Latin terms, <u>underline</u> for critical clinical takeaways. "
+            "FORMATTING: Use ONLY inline HTML tags — <b>bold</b> for primary medical terms, <i>italic</i> for Latin terms, <u>underline</u> for critical clinical takeaways. "
+            "NEVER return a full HTML document: no <!DOCTYPE>, <html>, <head>, <body>, <style> or <script> tags. "
             "Provide a sharp, evidence-based, clinical-grade medical synthesis."
         )
         
@@ -829,6 +874,7 @@ async def maverick_chat(request: ChatRequest):
                 logger.warning(f">>> [MAVERICK] Model {model} failed: {e}")
                 continue
         
+        answer = sanitize_ai_answer(answer) if answer else None
         if not answer:
             answer = "❌ <b>Maverick System Error</b>: Upstream AI interface (Groq) is currently unstable. Please try again in 1 minute."
         elif "💠" not in answer[:15]:
@@ -915,7 +961,7 @@ async def maverick_chat_with_image(request: ChatWithImageRequest):
         # For now, we only support one image
         image_attachment = request.attachments[0]
 
-        answer = await get_vision_completion(request.question, image_attachment.data)
+        answer = sanitize_ai_answer(await get_vision_completion(request.question, image_attachment.data))
 
         if "💠" not in answer[:15]:
             answer = "💠 " + answer
