@@ -294,6 +294,16 @@ def _normalize_result_dates(result):
             if v:
                 m[canon] = v
                 break
+    # Authors/journal mapping: live PubMed puts them top-level, ES in
+    # metadata; frontend detail/citations read metadata first.
+    if not m.get("authors") and result.get("authors"):
+        m["authors"] = result["authors"]
+    if not result.get("authors") and m.get("authors"):
+        result["authors"] = m["authors"]
+    if not m.get("journal") and result.get("journal"):
+        m["journal"] = result["journal"]
+    if not result.get("journal") and m.get("journal"):
+        result["journal"] = m["journal"]
     chosen = next((m[k] for k in _DATE_PRIORITY if _clean_date(m.get(k))), "")
     if not chosen:
         chosen = _clean_date(result.get("year")) or _clean_date(m.get("year"))
@@ -428,17 +438,28 @@ def fallback_search_entrez(query: str, max_results: int = 20,
                 year = m.group() if m else ""
             authors = []
             for a in art.findall(".//AuthorList/Author"):
-                name = " ".join(x for x in (a.findtext("ForeName", ""), a.findtext("LastName", "")) if x)
-                if name: authors.append(name)
-            abstract = " ".join("".join(e.itertext()).strip()
-                                for e in art.findall(".//Abstract/AbstractText"))
+                name = (a.findtext("CollectiveName", "") or " ".join(
+                    x for x in (a.findtext("ForeName", "") or a.findtext("Initials", ""),
+                                a.findtext("LastName", "")) if x)).strip()
+                if name and name not in authors: authors.append(name)
+            parts = []
+            for e in art.findall(".//Abstract/AbstractText"):
+                body = " ".join("".join(e.itertext()).split())
+                if not body: continue
+                label = (e.get("Label") or e.get("NlmCategory") or "").strip()
+                parts.append(f"{label}: {body}" if label and
+                             not body.lower().startswith(label.lower() + ":") else body)
+            abstract = "\n\n".join(parts)
             pmid = txt(".//PMID")
+            journal = (txt(".//Journal/Title") or
+                       txt(".//Journal/ISOAbbreviation") or "PubMed")
             results.append({
                 "id": pmid or "unknown", "title": txt(".//ArticleTitle") or "No Title",
-                "authors": authors, "journal": txt(".//Journal/Title") or "PubMed",
+                "authors": authors, "journal": journal,
                 "year": year[:4], "abstract": abstract, "score": 1.0,
                 "source": "pubmed",
                 "metadata": {"pmid": pmid, "source": "pubmed",
+                             "authors": authors, "journal": journal,
                              "publication_date": year[:4],
                              "publication_year": year[:4]}})
         return results
@@ -484,6 +505,8 @@ def fallback_search_trials(query: str, max_results: int = 10,
                     "abstract": description.get("briefSummary", ""),
                     "score": 0.5, "source": "clinical_trials",
                     "metadata": {"nct_id": nct_id, "source": "clinical_trials",
+                                 "authors": id_info.get("organization", {}).get("fullName", ""),
+                                 "journal": "ClinicalTrials.gov",
                                  **{k: v for k, v in dates.items() if v},
                                  "publication_date": chosen,
                                  "publication_year": chosen[:4]}}))
