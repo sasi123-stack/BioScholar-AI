@@ -285,6 +285,82 @@ function createModal() {
     // Modal is now in static HTML
 }
 
+/* ===== Abstract formatting (result detail) =====
+   Clean headings/paragraphs/bold labels, preserving every word.
+   Handles PubMed structured abstracts (BACKGROUND: ... METHODS: ...)
+   and ClinicalTrials.gov descriptions (blank lines, "Study Hypothesis:"). */
+const ABSTRACT_LABELS = [
+    'Study Hypothesis', 'Primary Outcome Measures', 'Secondary Outcome Measures',
+    'Primary Outcome', 'Secondary Outcomes', 'Outcome Measures',
+    'Background and Objectives', 'Background', 'Objective', 'Objectives',
+    'Purpose', 'Aim', 'Aims', 'Hypothesis', 'Introduction', 'Rationale',
+    'Methods', 'Methodology', 'Study Design', 'Design', 'Setting',
+    'Participants', 'Patients', 'Population', 'Interventions', 'Intervention',
+    'Treatments', 'Treatment', 'Procedures', 'Measurements', 'Outcomes',
+    'Results', 'Findings', 'Conclusions', 'Conclusion', 'Discussion',
+    'Significance', 'Importance', 'Limitations', 'Keywords', 'Trial Registration',
+    'Registration', 'Funding', 'Eligibility', 'Inclusion Criteria',
+    'Exclusion Criteria', 'Detailed Description', 'Brief Summary', 'Summary'
+];
+
+function formatAbstractHtml(text) {
+    let raw = String(text || '').replace(/\r\n?/g, '\n');
+    // Source abstracts may carry markup: keep the words, drop the tags.
+    raw = raw.replace(/<br\s*\/?>/gi, '\n')
+             .replace(/<\/p\s*>/gi, '\n\n')
+             .replace(/<[^>]+>/g, '')
+             .replace(/&nbsp;/gi, ' ')
+             .replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
+             .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+             .replace(/&amp;/gi, '&');
+    raw = raw.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    if (!raw) return '<p>No abstract available.</p>';
+
+    // Structured abstract on one line: break before each known label.
+    const labelAlt = ABSTRACT_LABELS
+        .slice().sort((a, b) => b.length - a.length)
+        .map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    raw = raw.replace(new RegExp('(^|\\n|\\.\\s+)(' + labelAlt + ')\\s*:', 'gi'),
+        (m, pre, label) => (pre === '. ' || pre.startsWith('.') ? '.\n\n' : '\n\n') + label + ':');
+    raw = raw.replace(/\n{3,}/g, '\n\n').trim();
+
+    const known = new Set(ABSTRACT_LABELS.map(l => l.toLowerCase()));
+    const renderParagraph = (para) => {
+        const lines = para.split('\n').map(s => s.trim()).filter(Boolean);
+        // "Label:" line followed by bullet lines -> heading + list
+        if (lines.length > 2 && /^([A-Za-z][A-Za-z0-9 /&()-]{1,45}):$/.test(lines[0]) &&
+            lines.slice(1).every(l => /^[-•*]\s+/.test(l))) {
+            return '<h4 class="abstract-subheading">' +
+                escapeHtml(lines[0].replace(/:$/, '')) + '</h4>' +
+                '<ul class="abstract-list">' + lines.slice(1).map(l =>
+                    '<li>' + escapeHtml(l.replace(/^[-•*]\s+/, '')) + '</li>').join('') + '</ul>';
+        }
+        // Bullet lines -> list
+        if (lines.length > 1 && lines.every(l => /^[-•*]\s+/.test(l))) {
+            return '<ul class="abstract-list">' + lines.map(l =>
+                '<li>' + escapeHtml(l.replace(/^[-•*]\s+/, '')) + '</li>').join('') + '</ul>';
+        }
+        const joined = lines.join(' ');
+        // Label-only line -> subheading (e.g. "Study Hypothesis:")
+        const labelOnly = joined.match(/^([A-Za-z][A-Za-z0-9 /&()-]{1,45}):?$/);
+        if (labelOnly && (known.has(labelOnly[1].trim().toLowerCase()) ||
+            labelOnly[1].trim().split(/\s+/).length <= 4)) {
+            return '<h4 class="abstract-subheading">' + escapeHtml(labelOnly[1].trim()) + '</h4>';
+        }
+        // "Label: rest of paragraph" -> bold label, text preserved
+        const labelled = joined.match(/^([A-Za-z][A-Za-z0-9 /&()-]{1,45}):\s+([\s\S]+)$/);
+        if (labelled && (known.has(labelled[1].trim().toLowerCase()) ||
+            labelled[1].trim().split(/\s+/).length <= 4)) {
+            return '<p><strong class="abstract-label">' + escapeHtml(labelled[1].trim()) +
+                ':</strong> ' + escapeHtml(labelled[2].trim()) + '</p>';
+        }
+        return '<p>' + escapeHtml(joined) + '</p>';
+    };
+
+    return raw.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)
+        .map(renderParagraph).join('');
+}
+
 function openArticleModal(resultId, fallbackTitle = null) {
     // Convert resultId to string for comparison to handle numeric vs string IDs
     const idStr = String(resultId);
@@ -333,7 +409,9 @@ function openArticleModal(resultId, fallbackTitle = null) {
     // Populate modal content
     document.getElementById('modal-article-title').textContent = result.title;
     const abstractText = result.abstract || 'No abstract available.';
-    document.getElementById('modal-article-abstract').textContent = abstractText;
+    const abstractEl = document.getElementById('modal-article-abstract');
+    abstractEl.innerHTML = formatAbstractHtml(abstractText);
+    abstractEl.dataset.rawAbstract = abstractText;
 
     // Reset Gemini Summary Section
     const geminiSection = document.getElementById('gemini-summary-section');
@@ -394,7 +472,7 @@ function openArticleModal(resultId, fallbackTitle = null) {
                 </svg>
                 <span>Date</span>
             </div>
-            <span class="meta-value">${result.metadata?.publication_date && result.metadata.publication_date !== 'N/A' ? formatDate(result.metadata.publication_date) : 'No Date Found'}</span>
+            <span class="meta-value">${getResultDateDisplay(result)}</span>
         </div>
         <div class="meta-item">
             <div class="meta-label">
@@ -440,7 +518,7 @@ function openArticleModal(resultId, fallbackTitle = null) {
         // Populate Full Text Tab
         const fulltextPreview = document.getElementById('modal-fulltext-content');
         if (fulltextPreview) {
-            fulltextPreview.innerHTML = result.abstract || result.full_text || 'No preview available.';
+            fulltextPreview.innerHTML = formatAbstractHtml(result.abstract || result.full_text || 'No preview available.');
         }
 
         const fulltextLink = document.getElementById('modal-fulltext-link');
@@ -1348,7 +1426,7 @@ function updateTrendsDashboard() {
 
     results.forEach(r => {
         // Years
-        const dateStr = r.metadata?.publication_date || '';
+        const dateStr = getResultDate(r);
         const yearMatch = dateStr.match(/\d{4}/);
         if (yearMatch) {
             const year = yearMatch[0];
@@ -2341,6 +2419,37 @@ function displayCurrentResults() {
 }
 
 
+// Trial records have no publication_date: they carry start/posted/completion
+// dates (metadata.start_date etc.). Detail views that only read
+// publication_date showed "No Date Found" for every clinical trial.
+function getResultDate(r) {
+    if (!r) return '';
+    const m = r.metadata || {};
+    const candidates = [
+        m.start_date, r.start_date, m.startDate, r.startDate,
+        m.first_posted_date, r.first_posted_date,
+        m.study_first_post_date, r.study_first_post_date,
+        m.last_update_date, r.last_update_date,
+        m.last_update_post_date, r.last_update_post_date,
+        m.primary_completion_date, r.primary_completion_date,
+        m.completion_date, r.completion_date,
+        m.publication_date, r.publication_date,
+        m.publication_year, r.publication_year,
+        r.year, m.year
+    ];
+    for (const c of candidates) {
+        if (c === null || c === undefined) continue;
+        const s = String(c).trim();
+        if (!s || ['n/a', 'n.d.', 'unknown', 'none'].includes(s.toLowerCase())) continue;
+        if (extractYear(s) !== null) return s;
+    }
+    return '';
+}
+
+function getResultDateDisplay(r, fallback = 'No Date Found') {
+    return formatDate(getResultDate(r)) || fallback;
+}
+
 function getResultYear(r) {
     // Backend returns top-level `year` as a string (e.g. "2020") and has
     // already filtered on it, so it is authoritative. Checking
@@ -2350,7 +2459,11 @@ function getResultYear(r) {
         r.year, r.metadata?.year,
         r.publication_year, r.metadata?.publication_year,
         r.metadata?.publication_date, r.publication_date,
-        r.metadata?.start_date, r.start_date
+        r.metadata?.start_date, r.start_date,
+        r.metadata?.first_posted_date, r.first_posted_date,
+        r.metadata?.last_update_date, r.last_update_date,
+        r.metadata?.primary_completion_date, r.primary_completion_date,
+        r.metadata?.completion_date, r.completion_date
     ];
     for (const c of candidates) {
         const y = extractYear(c); // handles "2020", 2020, "2020-05-01"
@@ -2509,7 +2622,9 @@ function handleQuickAlpha(value) {
 }
 
 function formatDate(dateStr) {
-    if (!dateStr || dateStr === 'N/A' || dateStr === 'n.d.') return '';
+    if (dateStr === null || dateStr === undefined) return '';
+    dateStr = String(dateStr).trim();
+    if (!dateStr || ['n/a', 'n.d.', 'unknown'].includes(dateStr.toLowerCase())) return '';
 
     // Handle different date formats
     // Format 1: "YYYY-MM" (e.g., "2024-05")
@@ -2606,13 +2721,7 @@ function createResultCard(result) {
     // Unified date extraction: authoritative year first (backend string),
     // full date only for display when it agrees with that year.
     const year = getResultYear(result);
-    const fullDate = result.metadata?.publication_date || result.publication_date ||
-        result.metadata?.start_date || result.start_date || '';
-    const rawDate = (fullDate && extractYear(fullDate) === year)
-        ? fullDate : (year ? String(year) : '');
-
-    let date = formatDate(rawDate);
-    if (!date || date === 'No Date') date = year ? String(year) : 'n.d.';
+    const date = getResultDateDisplay(result, year ? String(year) : 'n.d.');
 
     const isRecent = (year || 0) >= 2024;
 
@@ -2970,7 +3079,7 @@ function renderReadingList() {
                                 <line x1="8" y1="2" x2="8" y2="6"/>
                                 <line x1="3" y1="10" x2="21" y2="10"/>
                             </svg>
-                            ${formatDate(item.metadata?.publication_date) || 'No Date'}
+                            ${getResultDateDisplay(item, 'No Date')}
                         </span>
                         <span class="meta-separator">•</span>
                         <span class="meta-source-pill ${item.source === 'pubmed' ? 'source-pubmed' : 'source-clinical'}">
@@ -3044,7 +3153,7 @@ function exportReadingList(format) {
             ...readingList.map(item => [
                 `"${item.title.replace(/"/g, '""')}"`,
                 item.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
-                item.metadata?.publication_date && item.metadata.publication_date !== 'N/A' ? formatDate(item.metadata.publication_date) : 'No Date',
+                getResultDateDisplay(item, 'No Date'),
                 `"${ensureAuthorsArray(item.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
                 `"${(item.metadata?.journal && item.metadata.journal !== 'N/A' ? item.metadata.journal : 'Biomedical Source').replace(/"/g, '""')}"`,
                 getExternalUrl(item) || ''
@@ -3150,7 +3259,7 @@ function updateCitationText() {
     const article = currentCitationArticle;
     let authors = ensureAuthorsArray(article.metadata?.authors);
     if (authors.length === 0) authors = ['Multiple Authors'];
-    const year = extractYear(article.metadata?.publication_date) || 'n.d.';
+    const year = getResultYear(article) || 'n.d.';
     const title = article.title;
     const journal = article.metadata?.journal || 'Unknown Journal';
     const url = getExternalUrl(article);
@@ -3195,7 +3304,7 @@ function formatAuthorsChicago(authors) {
 function generateBibtex(article) {
     const id = (article.metadata?.pmid || article.metadata?.nct_id || 'article').toString().replace(/\W/g, '');
     const authors = ensureAuthorsArray(article.metadata?.authors).join(' and ') || 'Unknown';
-    const year = extractYear(article.metadata?.publication_date) || '';
+    const year = getResultYear(article) || '';
     const title = article.title.replace(/[{}]/g, '');
     const journal = article.metadata?.journal || '';
 
@@ -3233,7 +3342,7 @@ function exportResults(format) {
             ...results.map(r => [
                 `"${r.title.replace(/"/g, '""')}"`,
                 r.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
-                r.metadata?.publication_date || 'N/A',
+                getResultDate(r) || 'N/A',
                 `"${ensureAuthorsArray(r.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
                 `"${(r.metadata?.journal || 'N/A').replace(/"/g, '""')}"`,
                 getExternalUrl(r) || ''
@@ -4568,7 +4677,7 @@ function openDocumentModal(result) {
         
         <div class="modal-section">
             <h3>📝 Abstract</h3>
-            <p>${result.abstract || 'No abstract available.'}</p>
+            <div class="abstract-text">${formatAbstractHtml(result.abstract || 'No abstract available.')}</div>
         </div>
         
         ${ensureAuthorsArray(result.metadata?.authors).length > 0 ? `
@@ -4593,17 +4702,10 @@ function openDocumentModal(result) {
                         <div style="font-weight: 500; color: var(--primary-blue); cursor: pointer;" onclick="window.open('https://clinicaltrials.gov/study/${result.metadata.nct_id}', '_blank')">${result.metadata.nct_id}</div>
                     </div>
                 ` : ''}
-                ${(result.metadata?.publication_date && result.metadata.publication_date !== 'N/A') || result.metadata?.publication_year ? `
-                    <div style="padding: 12px; background: var(--bg-tertiary); border-radius: 8px;">
-                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 4px;">Publication Date</div>
-                        <div style="font-weight: 500;">${formatDate(result.metadata.publication_date || result.metadata.publication_year) || 'No Date Found'}</div>
-                    </div>
-                ` : `
-                    <div style="padding: 12px; background: var(--bg-tertiary); border-radius: 8px;">
-                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 4px;">Publication Date</div>
-                        <div style="font-weight: 500;">No Date Found</div>
-                    </div>
-                `}
+                <div style="padding: 12px; background: var(--bg-tertiary); border-radius: 8px;">
+                    <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 4px;">Date</div>
+                    <div style="font-weight: 500;">${getResultDateDisplay(result)}</div>
+                </div>
                 ${(result.metadata?.journal && result.metadata.journal !== 'N/A') ? `
                     <div style="padding: 12px; background: var(--bg-tertiary); border-radius: 8px;">
                         <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 4px;">Journal</div>
@@ -5293,7 +5395,7 @@ function bulkExport(format = 'csv') {
             ...selectedList.map(item => [
                 `"${item.title.replace(/"/g, '""')}"`,
                 item.source === 'pubmed' ? 'PubMed' : 'Clinical Trial',
-                item.metadata?.publication_date || 'N/A',
+                getResultDate(item) || 'N/A',
                 `"${ensureAuthorsArray(item.metadata?.authors).join('; ').replace(/"/g, '""')}"`,
                 `"${(item.metadata?.journal || 'N/A').replace(/"/g, '""')}"`,
                 getExternalUrl(item) || ''
@@ -5520,7 +5622,7 @@ function updateCitationText() {
  */
 function generateAPACitation(article) {
     const authors = ensureAuthorsArray(article.metadata?.authors);
-    const year = extractYear(article.metadata?.publication_date);
+    const year = getResultYear(article);
     const title = article.title || 'Untitled';
     const journal = article.metadata?.journal || 'Unknown Journal';
 
@@ -5543,7 +5645,7 @@ function generateAPACitation(article) {
  */
 function generateMLACitation(article) {
     const authors = ensureAuthorsArray(article.metadata?.authors);
-    const year = extractYear(article.metadata?.publication_date);
+    const year = getResultYear(article);
     const title = article.title || 'Untitled';
     const journal = article.metadata?.journal || 'Unknown Journal';
 
@@ -5566,7 +5668,7 @@ function generateMLACitation(article) {
  */
 function generateChicagoCitation(article) {
     const authors = ensureAuthorsArray(article.metadata?.authors);
-    const year = extractYear(article.metadata?.publication_date);
+    const year = getResultYear(article);
     const title = article.title || 'Untitled';
     const journal = article.metadata?.journal || 'Unknown Journal';
 
@@ -5589,7 +5691,7 @@ function generateChicagoCitation(article) {
  */
 function generateBibTeXCitation(article) {
     const authors = ensureAuthorsArray(article.metadata?.authors);
-    const year = extractYear(article.metadata?.publication_date);
+    const year = getResultYear(article);
     const title = article.title || 'Untitled';
     const journal = article.metadata?.journal || 'Unknown Journal';
     const pmid = article.metadata?.pmid || article.id || 'unknown';
@@ -7527,7 +7629,8 @@ async function initGeminiNano() {
 }
 
 async function generateGeminiSummary() {
-    const abstractText = document.getElementById('modal-article-abstract').textContent;
+    const abstractEl = document.getElementById('modal-article-abstract');
+    const abstractText = abstractEl.dataset.rawAbstract || abstractEl.textContent;
     const summaryTextTarget = document.getElementById('gemini-summary-text');
     const summaryBtn = document.getElementById('gen-gemini-summary-btn');
 
