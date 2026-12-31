@@ -253,9 +253,69 @@ def get_elasticsearch_stats() -> Dict[str, Any]:
         return {}
 
 
+_DATE_ALIASES = {
+    "start_date": ("start_date", "startDate", "start"),
+    "first_posted_date": ("first_posted_date", "study_first_post_date",
+                          "firstPostDate", "studyFirstPostDate"),
+    "last_update_date": ("last_update_date", "last_update_post_date",
+                         "lastUpdatePostDate", "last_update"),
+    "primary_completion_date": ("primary_completion_date",
+                                "primaryCompletionDate"),
+    "completion_date": ("completion_date", "completionDate"),
+    "publication_date": ("publication_date", "publicationDate", "date"),
+    "publication_year": ("publication_year", "publicationYear"),
+}
+# Display-date priority for trials: start, then posted/updated, then
+# completion; publication date/year last (PubMed has only those).
+_DATE_PRIORITY = ("start_date", "first_posted_date", "last_update_date",
+                  "primary_completion_date", "completion_date",
+                  "publication_date", "publication_year")
+
+def _clean_date(value):
+    s = str(value or "").strip()
+    if s.lower() in ("", "n/a", "n.d.", "unknown", "none"):
+        return ""
+    return s if __import__("re").search(r"\d{4}", s) else ""
+
+def _normalize_result_dates(result):
+    """Fill canonical date fields + year from any alias (ES/live records).
+
+    Trials arrive with start_date but no publication_date, which made the
+    detail view show 'No Date Found'; publication_date is backfilled with
+    the chosen display date so every consumer sees a date.
+    """
+    m = result.setdefault("metadata", {})
+    for canon, aliases in _DATE_ALIASES.items():
+        if _clean_date(m.get(canon)):
+            m[canon] = _clean_date(m.get(canon))
+            continue
+        for key in aliases:
+            v = _clean_date(m.get(key)) or _clean_date(result.get(key))
+            if v:
+                m[canon] = v
+                break
+    chosen = next((m[k] for k in _DATE_PRIORITY if _clean_date(m.get(k))), "")
+    if not chosen:
+        chosen = _clean_date(result.get("year")) or _clean_date(m.get("year"))
+    if chosen:
+        if not _clean_date(m.get("publication_date")):
+            m["publication_date"] = chosen
+        if not _clean_date(m.get("publication_year")):
+            m["publication_year"] = chosen[:4]
+        if not _clean_date(result.get("year")):
+            result["year"] = chosen[:4]
+    return result
+
+def _struct_date(status_box, key):
+    return _clean_date((status_box.get(key) or {}).get("date", ""))
+
 def _result_year(r):
-    raw = str(r.get("year") or (r.get("metadata") or {}).get("publication_year")
-              or (r.get("metadata") or {}).get("publication_date") or "")
+    m = r.get("metadata") or {}
+    raw = str(r.get("year") or m.get("publication_year")
+              or m.get("publication_date") or m.get("start_date")
+              or m.get("first_posted_date") or m.get("last_update_date")
+              or m.get("primary_completion_date")
+              or m.get("completion_date") or "")
     m = __import__("re").search(r"\d{4}", raw)
     return int(m.group()) if m else None
 
@@ -379,6 +439,7 @@ def fallback_search_entrez(query: str, max_results: int = 20,
                 "year": year[:4], "abstract": abstract, "score": 1.0,
                 "source": "pubmed",
                 "metadata": {"pmid": pmid, "source": "pubmed",
+                             "publication_date": year[:4],
                              "publication_year": year[:4]}})
         return results
     except Exception as e:
@@ -403,16 +464,29 @@ def fallback_search_trials(query: str, max_results: int = 10,
                 status_box = protocol.get("statusModule", {})
                 description = protocol.get("descriptionModule", {})
                 nct_id = id_info.get("nctId", "N/A")
-                start = (status_box.get("startDateStruct", {}).get("date", "")
-                         or status_box.get("studyFirstPostDateStruct", {}).get("date", ""))
-                results.append({
+                dates = {
+                    "start_date": _struct_date(status_box, "startDateStruct"),
+                    "first_posted_date": _struct_date(
+                        status_box, "studyFirstPostDateStruct"),
+                    "last_update_date": _struct_date(
+                        status_box, "lastUpdatePostDateStruct"),
+                    "primary_completion_date": _struct_date(
+                        status_box, "primaryCompletionDateStruct"),
+                    "completion_date": _struct_date(
+                        status_box, "completionDateStruct"),
+                }
+                chosen = next((dates[k] for k in _DATE_PRIORITY
+                               if dates.get(k)), "")
+                results.append(_normalize_result_dates({
                     "id": nct_id, "title": id_info.get("briefTitle", "No Title"),
                     "authors": id_info.get("organization", {}).get("fullName", "N/A"),
-                    "journal": "ClinicalTrials.gov", "year": start[:4],
+                    "journal": "ClinicalTrials.gov", "year": chosen[:4],
                     "abstract": description.get("briefSummary", ""),
                     "score": 0.5, "source": "clinical_trials",
                     "metadata": {"nct_id": nct_id, "source": "clinical_trials",
-                                 "start_date": start, "publication_year": start[:4]}})
+                                 **{k: v for k, v in dates.items() if v},
+                                 "publication_date": chosen,
+                                 "publication_year": chosen[:4]}}))
             return results
     except Exception as e:
         logger.warning(f"Clinical Trials fallback failed: {e}")
@@ -684,7 +758,7 @@ async def search(request: SearchRequest):
                     # For clinical trials, ensure id is mapped if missing
                     doc_id = hit.get('_id', source_data.get('id', source_data.get('nct_id', 'unknown')))
                     
-                    results.append({
+                    results.append(_normalize_result_dates({
                         "id": doc_id,
                         "title": source_data.get("title", source_data.get("briefTitle", "No Title")),
                         "authors": source_data.get("authors", source_data.get("sponsor", "Scientific Group")),
@@ -694,7 +768,7 @@ async def search(request: SearchRequest):
                         "score": hit.get('_score', 1.0),
                         "source": source_type,
                         "metadata": {**source_data, "source": source_type, "nct_id": source_data.get("nct_id", source_data.get("id") if source_type == "clinical_trials" else None)}
-                    })
+                    }))
                 
                 results = _apply_filters_sort_alpha(results, request)
                 matched = sum(1 for r in results
